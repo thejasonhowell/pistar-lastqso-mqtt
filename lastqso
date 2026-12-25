@@ -1,0 +1,504 @@
+#!/usr/bin/env python3
+"""Pi-Star LastQSO 0.4 — read-only Pi-Star MQTT monitor."""
+import argparse, csv, json, math, os, queue, re, shutil, subprocess, sys, threading, time
+from pathlib import Path
+
+MODES = {'DMR': 92, 'D-Star': 96, 'NXDN': 93, 'P25': 95}
+BASE = Path.home()/'.lastqso'
+FONT = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/- ', [
+'0e11111f111111','1e11111e11111e','0f10101010100f','1e11111111111e',
+'1f10101e10101f','1f10101e101010','0f10101311110f','1111111f111111',
+'0e04040404040e','0702020202120c','11121418141211','1010101010101f',
+'111b1515111111','11191915131311','0e11111111110e','1e11111e101010',
+'0e11111115120d','1e11111e141211','0f10100e01011e','1f040404040404',
+'1111111111110e','11111111110a04','1111111515150a','11110a040a1111',
+'11110a04040404','1f01020408101f','0e11131519110e','040c040404040e',
+'0e11010204081f','1e01010e01011e','02060a121f0202','1f10101e01011e',
+'0e10101e11110e','1f010204080808','0e11110e11110e','0e11110f01010e',
+'01010204081010','0000001f000000','00000000000000']))
+
+def clean(x):
+    return re.sub(r'[^ -~]', '', str(x or ''))[:100].strip()
+
+def banner(word,font,scale,utf,gap=1):
+    ink = {4:'▓',5:'■'}.get(font,'█') if utf else '#'
+    for y in ([0,1,3,5,6] if font==1 else range(7)):
+        def glyph(c):
+            bits = int(FONT[c][2*y:2*y+2],16)
+            return ''.join((ink if bits & bit else ' ')*scale for bit in (16,8,4,2,1))
+        yield (' '*gap).join(map(glyph,word))
+
+def options():
+    p = argparse.ArgumentParser(description=__doc__,allow_abbrev=False,
+        epilog='External lookups are opt-in. Replay accepts host/json JSON lines. Fonts are built in.')
+    for short,name,helptext in [
+        ('-12','12hr','12-hour clock'),('-c','csv','refresh RadioID user.csv'),
+        ('-d','dat','refresh country-files.com cty.dat'),('-D','DXCC','show country from local cty.dat (use -d once)'),
+        ('-e','errors','hide MQTT diagnostic messages'),('-F','FCC','query Callook for US license class'),
+        ('-i','info','show monitor runtime and load'),('-l','logo','hide station branding (no startup animation)'),
+        ('-m','mono','disable colors'),('-n','nobig','hide large lettering'),
+        ('-p','poll','poll BrandMeister for configured DMR ID every minute'),
+        ('-w','wrap','clip oversized banners instead of splitting them'),
+        ('-T','tui','interactive dashboard')]:
+        p.add_argument(short,'--'+name,action='store_true',help=helptext)
+    p.add_argument('-f','--font',type=int,choices=range(1,6),help='compact, standard, wide, shaded, square')
+    p.add_argument('-g','--grid',nargs='?',const=True,metavar='LOCATOR',help='query Callook for US grid, or set home locator')
+    p.add_argument('--home-grid',default='')
+    p.add_argument('-t','--top',nargs='?',type=int,const=5,metavar='ROWS',help='system panel and recent contacts')
+    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.4')
+    group=p.add_mutually_exclusive_group()
+    group.add_argument('--demo',action='store_true')
+    group.add_argument('-r','--replay',type=Path,help='replay MQTT JSON lines without writing history')
+    return p
+
+def refresh(a):
+    import urllib.request,tempfile
+    for enabled,name,url in [(a.csv,'user.csv','https://database.radioid.net/static/user.csv'),
+                             (a.dat,'cty.dat','https://www.country-files.com/cty/cty.dat')]:
+        if enabled:
+            BASE.mkdir(exist_ok=True)
+            with urllib.request.urlopen(url,timeout=30) as src, tempfile.NamedTemporaryFile(dir=BASE,delete=False) as dst:
+                tmp=Path(dst.name)
+                try:
+                    shutil.copyfileobj(src,dst)
+                    dst.close()
+                    with tmp.open(errors='replace') as f:
+                        first=f.readline()
+                    if (first.count(',')<4 if a.csv else first.count(':')<7):
+                        raise ValueError('invalid '+name)
+                    tmp.replace(BASE/name)
+                finally:
+                    tmp.unlink(missing_ok=True)
+
+def countries():
+    result={}
+    for block in (BASE/'cty.dat').read_text(errors='replace').split(';'):
+        head,_,codes=block.strip().partition('\n')
+        for code in codes.replace('\n','').split(','):
+            prefix=re.split(r'[({<~\[]',code.strip())[0]
+            if prefix:
+                result[prefix]=clean(head.split(':')[0])
+    return result
+
+def enrich(m):
+    import urllib.request
+    a=m.args
+    wanted=set()
+    while True:
+        call=m.jobs.get()
+        if call in wanted:
+            continue
+        wanted.add(call)
+        data=[]
+        try:
+            if (BASE/'user.csv').exists():
+                with (BASE/'user.csv').open(errors='replace') as f:
+                    for row in csv.reader(f):
+                        if len(row)>=6 and row[1].upper()==call:
+                            data.append(clean(' '.join(row[2:6])))
+                            break
+            if a.DXCC:
+                country=m.prefixes.get('='+call) or next((m.prefixes[call[:i]] for i in range(len(call),0,-1) if call[:i] in m.prefixes),'')
+                if country:
+                    data.append(country)
+            if (a.FCC or a.grid is True) and re.fullmatch(r'(?:[KNW][A-Z]?|A[A-L])\d[A-Z]{1,3}',call):
+                with urllib.request.urlopen('https://callook.info/'+call+'/json',timeout=5) as f:
+                    record=json.load(f)
+                if a.FCC:
+                    data.append(clean(record.get('current',{}).get('operClass')))
+                if a.grid is True:
+                    grid=clean(record.get('location',{}).get('gridsquare'))
+                    if grid and not m.grid:
+                        data.append(grid)
+                    elif grid:
+                        data.append(f'{grid} ~{miles(m.grid,grid)} mi')
+        except (OSError,ValueError,AttributeError,csv.Error):
+            data.append('Lookup unavailable')
+        m.extra[call]=' / '.join(filter(None,data))
+
+def poll_groups(m,ident):
+    import urllib.request
+    while True:
+        try:
+            with urllib.request.urlopen('https://api.brandmeister.network/v2/device/'+ident+'/profile',timeout=6) as f:
+                data=json.load(f)
+            m.groups_text='BM '+ident+'  '+(' '.join(clean(x['talkgroup'])+suffix for key,suffix in
+                [('staticSubscriptions',''),('dynamicSubscriptions','*')] for x in data[key] or []) or 'no groups')
+        except (OSError,ValueError,KeyError,TypeError):
+            m.groups_text='BM profile unavailable'
+        time.sleep(60)
+def point(grid):
+    g = grid.upper()
+    if not re.fullmatch('[A-R]{2}[0-9]{2}([A-X]{2})?', g):
+        raise ValueError('Expected 4 or 6 character Maidenhead grid')
+    a,b = [(ord(c)-64.5)/24 for c in g[4:]] if len(g)==6 else (.5,.5)
+    return (ord(g[1])-65)*10+int(g[3])+b-90, (ord(g[0])-65)*20+2*(int(g[2])+a)-180
+
+def miles(a,b):
+    lat,x = map(math.radians,point(a))
+    lon,y = map(math.radians,point(b))
+    h = math.sin((lon-lat)/2)**2 + math.cos(lat)*math.cos(lon)*math.sin((x-y)/2)**2
+    return round(7918*math.asin(min(1,math.sqrt(h))))
+
+def lookup(mode, ident):
+    if not ident.isdigit():
+        return ''
+    name = 'NXDN.csv' if mode=='NXDN' else 'DMRIds.dat'
+    try:
+        with open('/etc/mmdvmhost/'+name,errors='replace') as f:
+            for line in f:
+                if line.startswith(ident):
+                    fields = line.replace(',', ' ').replace('"','').split()
+                    if len(fields)>1 and fields[0]==ident:
+                        return fields[1]
+    except OSError:
+        pass
+    return ''
+
+class Monitor:
+    def __init__(self, path=None, grid=''):
+        self.active, self.history, self.path, self.grid = {}, [], path, grid
+        self.activity = self.tui = False
+        self.offset = 0
+        self.args = options().parse_args([])
+        self.jobs,self.extra,self.groups_text = queue.Queue(),{},''
+        self.started=time.monotonic()
+        self.people = {}
+        self.groups = {}
+        if path:
+            if path.exists():
+                self.history = json.loads(path.read_text())[:100]
+            for name,table in [('stations',self.people),('groups',self.groups)]:
+                file = path.parent/(name+'.csv')
+                if file.exists():
+                    with file.open() as f:
+                        for row in csv.reader(f):
+                            if name=='stations' and len(row)==4:
+                                self.people[row[0].upper()] = tuple(map(clean,row[1:]))
+                            elif name=='groups' and len(row)==3:
+                                table[tuple(row[:2])] = clean(row[2])
+
+    def finish(self,key,reason):
+        r = self.active.pop(key,None)
+        if not r:
+            return
+        r['seconds'] = round(time.monotonic()-r.pop('begin'),1)
+        r['status'] = reason
+        self.history = [r]+self.history[:99]
+        if self.path:
+            tmp = self.path.with_suffix('.tmp')
+            tmp.write_text(json.dumps(self.history))
+            tmp.replace(self.path)
+
+    def feed(self,obj):
+        if not isinstance(obj,dict):
+            return
+        for kind,d in obj.items():
+            if not isinstance(d,dict):
+                continue
+            mode = clean(d.get('mode')) if kind in ('RSSI','BER') else kind
+            if mode not in MODES:
+                continue
+            slot = clean(d.get('slot')) if mode=='DMR' else ''
+            key = mode,slot
+            if kind in ('RSSI','BER'):
+                v = d.get('value')
+                if key in self.active and isinstance(v,(float,int)) and -1000<v<1000:
+                    self.active[key][kind] = f'{-abs(v):g} dBm' if kind=='RSSI' else f'{v:g}%'
+                continue
+            action = d.get('action')
+            if action in ('lost','end'):
+                self.finish(key,action)
+            elif action in ('start','late_entry'):
+                self.finish(key,'replaced')
+                ident = clean(d.get('src_id'))
+                info = clean(d.get('src_callsign') or d.get('src_info'))
+                call,_,detail = info.partition(' ')
+                if not call or call.isdigit():
+                    call = lookup(mode,ident or call) or call or ident or '?'
+                dest = clean(d.get('dst_id'))
+                if mode=='D-Star':
+                    target = clean(d.get('reflector')) or clean(d.get('dst_callsign'))
+                elif str(d.get('group')).lower() in ('yes','true','1'):
+                    target = ('TG '+dest+' '+self.groups.get((mode,dest),'')).strip()
+                else:
+                    target = 'Private '+dest
+                name,place,grid = self.people.get(call.upper(),(detail,'',''))
+                try:
+                    distance = f'~{miles(self.grid,grid)} mi' if grid and self.grid else ''
+                except ValueError:
+                    distance = ''
+                self.active[key] = dict(begin=time.monotonic(),stamp=time.strftime('%Y-%m-%d %H:%M:%S'),
+                    mode=mode,slot=slot,call=call,target=target,source=clean(d.get('source')).upper(),
+                    details='  /  '.join(filter(None,(name,place,grid,distance))),BER='-',RSSI='-')
+
+    def draw(self,status):
+        cols,h = shutil.get_terminal_size()
+        w = max(1,min(cols-1,150))
+        utf = (sys.stdout.encoding or 'utf8').lower().replace('-','')=='utf8'
+        active = list(reversed(self.active.values()))
+        rows = active+self.history
+        r = rows[0] if rows else None
+        a=self.args
+        def clock(t):
+            return time.strftime('%I:%M:%S %p',time.strptime(t,'%H:%M:%S')) if vars(a)['12hr'] else t
+        now=clock(time.strftime('%H:%M:%S'))
+        def stamp(x):
+            return clock(x['stamp'][11:])
+        lines = []
+        def line(*parts,bg=0):
+            if a.mono:
+                lines.append(''.join(str(s) for _,s in parts)[:w])
+                return
+            left = w
+            out = ''
+            for color,s in parts:
+                s = str(s)[:left]
+                out += f'\033[0;{bg};{color}m'+s
+                left -= len(s)
+            lines.append(out+' '*left+'\033[0m')
+        def stripbar(a,b,bg):
+            line(('1;97',' '+a.ljust(max(0,w-len(b)-2))+b+' '),bg=bg)
+        def duration(x):
+            return f"{time.monotonic()-x['begin']:.1f}" if 'begin' in x else str(x['seconds'])
+        def table(records,limit):
+            classic = not self.tui
+            wide = w>=71
+            sep = '|' if classic else ' '
+            n = max(6,w-34-(3 if vars(a)['12hr'] else 0)-(28 if wide else 0))
+            def row(t,a,b,d,e,f,g,c,shade,head=False):
+                colors = [30]*7 if head else [94,92,93,94,92,96,92]
+                if not classic:
+                    colors = [96]*7 if head else [37,c,97,97,96,37,37]
+                fields = [' '+t.ljust(len(now))+' ',f' {a:10.10} ',f' {b:{n}.{n}} ',f'{d:>6.6} ']
+                if wide:
+                    fields.extend([f'{e:>7.7} ',f' {f:6.6} ',f'{g:>9.9}'])
+                line(*[(colors[i],(sep if i else '')+s) for i,s in enumerate(fields)],bg=shade)
+            row('Previous' if classic else 'TIME','From','To','Secs','BER','Src' if classic else 'Mode','RSSI',97,46 if classic else '48;5;24',True)
+            for i,x in enumerate(records[:max(0,limit)]):
+                shade = 0 if classic else ('48;5;23' if 'begin' in x else '48;5;235' if i%2 else '48;5;234')
+                row(stamp(x),x['call'],x['target'],'LIVE' if 'begin' in x else duration(x),
+                    x['BER'],x['source'] if classic else x['mode'],x['RSSI'],MODES[x['mode']],shade)
+        if r:
+            call = r['call'].upper()
+            target = re.sub(r'^(TG |PRIVATE )(\S+).*',r'\2',r['target'].upper())
+            mode = r['mode']+(' TS'+r['slot'] if r['slot'] else '')
+            color = MODES[r['mode']]
+            if call not in self.extra and (a.FCC or a.grid is True or a.DXCC or (BASE/'user.csv').exists()):
+                self.extra[call]='Looking up...'
+                self.jobs.put(call)
+            details=' / '.join(filter(None,[r['details'],self.extra.get(call)]))
+            def large():
+                if a.nobig or not target or set(call+target)-set(FONT):
+                    return
+                length=len(call)+len(target)
+                scale=2 if a.font==3 or (not a.font and 11*length+4<=w) else 1
+                width=(5*scale+1)*length+4
+                bg='48;5;234' if self.tui else 0
+                gap=1
+                if width+length-2<=w:
+                    gap=2
+                    width+=length-2
+                if width>w and not a.wrap:
+                    if h-len(lines)>=23 and max(len(call),len(target))*(5*scale+1)-1<=w:
+                        for word,c in [(call,color),(target,93)]:
+                            for text in banner(word,a.font,scale,utf):
+                                line((c,text.center(w)),bg=bg)
+                        return
+                    if scale==2 and 6*length+4<=w:
+                        scale,width=1,6*length+4
+                    else:
+                        return
+                pad=' '*((w-width)//2)
+                for i,(left,right) in enumerate(zip(banner(call,a.font,scale,utf,gap),banner(target,a.font,scale,utf,gap))):
+                    mid='  >>  ' if i==(2 if a.font==1 else 3) else '      '
+                    line((color if self.tui else 92,pad+left),(97,mid),(93,right),bg=bg)
+        if a.info or a.top is not None:
+            line((96,f' Up {int(time.monotonic()-self.started)}s   Load {os.getloadavg()[0]:.2f}   {os.uname().machine}   {self.radio if hasattr(self,"radio") else ""}'))
+        if self.groups_text:
+            line((96,self.groups_text))
+        extra_lines=len(lines)
+        if not self.tui:
+            line((36,'LASTQSO: '),(97,'*0.4*   ' if a.logo else '*0.4*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
+            line((36,'Modes: '),(97,'DMR   D-Star   NXDN   P25     '),(36,'Local: '),(97,now))
+            if h>=14 and a.top!=0:
+                table(self.history,min(a.top if a.top is not None else 6,h-extra_lines-12-(7 if h-extra_lines>=20 and not a.nobig else 0)))
+            line((31,'='*w))
+            if r:
+                if h-extra_lines>=20 and not a.nobig:
+                    large()
+                line((36,'='*w))
+                line((37,'Date: '),(94,r['stamp'][:10]),(37,'    Time: '),(94,stamp(r)),(37,'    Saved: '),(94,len(self.history)))
+                line((37,'From: '),(97,call.ljust(14)),(37,'To..: '),(97,r['target']))
+                line((37,'Mode: '),(96,mode.ljust(14)),(37,'Src.: '),(96,r['source']))
+                if details:
+                    line((37,'Station: '),(95,details))
+                line((93,'  QSO In Progress...' if active else '  QSO '+r.get('status','end').upper()),
+                     (97,'   '+duration(r)+' sec'),(92,'   BER '+r['BER']+'   RSSI '+r['RSSI']))
+            else:
+                line((93,'  Waiting for a QSO ...'))
+            line((36,' Ctrl-C exits'))
+        else:
+            stripbar('LAST QSO' if a.logo else 'Pi-Star   /   LAST QSO',self.grid+'    '+now,'48;5;24')
+            if r and not self.activity and h>=10:
+                line(('1;92' if active else 96,'  '+('ON AIR' if active else 'LAST HEARD')),
+                     (97,'    '+mode+'   '+r['source']+'   '+stamp(r)),(93,'    '+duration(r)+' s'),bg='48;5;234')
+                if h-extra_lines>=20 and not a.nobig:
+                    line((97,''),bg='48;5;234')
+                    large()
+                    line((97,''),bg='48;5;234')
+                line(('1;97','  '+call), (96,'   →   ' if utf else '   >   '),(93,r['target']),bg='48;5;234')
+                if details:
+                    line((37,'  '+details),bg='48;5;234')
+                line((96,'  RSSI  '),(97,r['RSSI']),(96,'      BER  '),(97,r['BER']),bg='48;5;235')
+            elif not rows:
+                line((96,'  Listening for radio traffic ...'),bg='48;5;234')
+            page = max(0,h-len(lines)-3)
+            if a.top is not None and not self.activity:
+                page=min(page,a.top)
+            self.offset = min(self.offset,max(0,len(rows)-page))
+            stripbar('ACTIVITY',f'{len(active)} live   {len(self.history)} saved   +{self.offset}','48;5;236')
+            table(rows[self.offset:],page)
+            while len(lines)<h-1:
+                line((97,''),bg='48;5;234')
+            line(('1;96',' Q quit   V view   J/K scroll   G top'),(97,'    '+status),bg='48;5;24')
+        print('\033[H'+'\r\n'.join(s+'\033[K' for s in lines[:h])+'\033[J',end='',flush=True)
+
+def demo(q):
+    for i,mode in enumerate(list(MODES)*1000):
+        d = dict(action='start',source='rf',src_info=['K9ABC','W9XYZ','N0TEST','K0QSO'][i%4],
+                 group='yes',dst_id=31171,slot=2,reflector='REF030 C')
+        q.put(json.dumps({mode:d}))
+        for n in range(4):
+            q.put(json.dumps({k:dict(mode=mode,slot=2,value=v) for k,v in [('BER',0.2),('RSSI',77+n)]}))
+            time.sleep(1)
+        q.put(json.dumps({mode:dict(action='end',slot=2)}))
+        time.sleep(1)
+
+def main():
+    parser=options()
+    args=parser.parse_args()
+    if args.DXCC and not args.dat and not (BASE/'cty.dat').exists():
+        args.dat=True
+    if args.tui and not (sys.stdin.isatty() and sys.stdout.isatty()):
+        parser.error('--tui requires an interactive terminal')
+    home=args.grid if isinstance(args.grid,str) else args.home_grid
+    if args.top is not None and args.top<0:
+        parser.error('top requires a nonnegative count')
+    os.umask(0o077)
+    try:
+        if home: point(home)
+        refresh(args)
+        prefixes=countries() if args.DXCC else {}
+    except (OSError,ValueError) as exc:
+        parser.error(str(exc))
+    q = queue.Queue(256)
+    proc = None
+    if args.replay:
+        m=Monitor(grid=home)
+        try:
+            replay=args.replay.open()
+            first=next(replay,'')
+            if not isinstance(json.loads(first),dict):
+                raise ValueError('expected host/json objects')
+        except (OSError,ValueError) as exc:
+            parser.error('Expected MQTT JSON lines: '+str(exc))
+        def playback():
+            import itertools
+            for record in itertools.chain([first],replay):
+                q.put(record)
+                time.sleep(.75)
+            q.put(None)
+        threading.Thread(target=playback,daemon=True).start()
+    elif args.demo:
+        m = Monitor(grid=home)
+        m.people['K9ABC'] = ('Demo operator','Chicago, IL','EN61ev')
+        m.groups['DMR','31171']='Demo link'
+        threading.Thread(target=demo,args=(q,),daemon=True).start()
+    else:
+        if not shutil.which('mosquitto_sub'):
+            sys.exit('Missing mosquitto_sub. On Alpine install mosquitto-clients.')
+        BASE.mkdir(exist_ok=True)
+        m = Monitor(BASE/'history.json',home)
+        proc = subprocess.Popen(['mosquitto_sub','-h','127.0.0.1','-p','1883','-t','host/json','-R'],
+                                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL if args.errors else None)
+        def read():
+            for data in proc.stdout:
+                q.put(data)
+            q.put(None)
+        threading.Thread(target=read,daemon=True).start()
+    m.tui = args.tui
+    m.args,m.prefixes=args,prefixes
+    threading.Thread(target=enrich,args=(m,),daemon=True).start()
+    config=Path('/etc/mmdvmhost/MMDVM-Host.ini')
+    settings={}
+    if (args.poll or args.top is not None or args.info) and config.exists():
+        for key,value in re.findall(r'^(Id|RXFrequency|TXFrequency)=(\d+)',config.read_text(),re.M):
+            settings.setdefault(key,value)
+        m.radio='  '.join(f'{k[:2]} {int(v)/1e6:g} MHz' for k,v in settings.items() if k!='Id')
+    if args.poll:
+        ident=settings.get('Id')
+        if ident:
+            threading.Thread(target=poll_groups,args=(m,ident),daemon=True).start()
+        else:
+            m.groups_text='BM: missing DMR ID'
+
+    count = 0
+    previous,last = -1,0
+    saved = None
+    if m.tui:
+        import termios, tty, select
+        saved = termios.tcgetattr(0)
+    print('\033[?1049h\033[?25l',end='')
+    try:
+        if saved:
+            tty.setcbreak(0)
+        while True:
+            if m.tui and select.select([0],[],[],0)[0]:
+                keys = os.read(0,64)
+                if not keys:
+                    break
+                keys = keys.replace(b'\x1b[A',b'k').replace(b'\x1b[B',b'j').lower()
+                if b'q' in keys:
+                    break
+                for keypress in keys.decode('ascii','ignore'):
+                    if keypress == 'v':
+                        m.activity = not m.activity
+                    elif keypress == 'g':
+                        m.offset = 0
+                    elif keypress in 'jk':
+                        m.offset = max(0,m.offset+(1 if keypress=='j' else -1))
+                previous = -1
+            for key,r in list(m.active.items()):
+                if time.monotonic()-r['begin']>600:
+                    m.finish(key,'timeout')
+            if count != previous or m.active or time.monotonic()-last > 1:
+                previous,last = count,time.monotonic()
+                m.draw('REPLAY' if args.replay else 'DEMO' if args.demo else f'host/json   {count} messages')
+            for i in range(100):
+                try:
+                    raw = q.get(timeout=0 if i else .25)
+                except queue.Empty:
+                    break
+                if raw is None:
+                    if args.replay:
+                        return
+                    sys.exit('MQTT client stopped. Check local broker and permissions.')
+                try:
+                    m.feed(json.loads(raw))
+                    count += 1
+                except (ValueError,RecursionError):
+                    continue
+            time.sleep(.04)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if saved:
+            termios.tcsetattr(0,termios.TCSADRAIN,saved)
+        if proc:
+            proc.terminate()
+            proc.wait()
+        print('\033[0m\033[?25h\033[?1049l',end='',flush=True)
+
+if __name__=='__main__':
+    main()
