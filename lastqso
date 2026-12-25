@@ -234,7 +234,7 @@ class Monitor:
 
     def draw(self,status):
         cols,h = shutil.get_terminal_size()
-        w = max(1,min(cols-1,150))
+        w = max(1,cols-1)
         utf = (sys.stdout.encoding or 'utf8').lower().replace('-','')=='utf8'
         active = list(reversed(self.active.values()))
         rows = active+self.history
@@ -263,13 +263,18 @@ class Monitor:
             return f"{time.monotonic()-x['begin']:.1f}" if 'begin' in x else str(x['seconds'])
         def table(records,limit):
             classic = not self.tui
-            wide = w>=71
+            wide = w>=71+len(now)-8
             sep = '|' if classic else ' '
             n = max(6,w-34-(3 if vars(a)['12hr'] else 0)-(28 if wide else 0))
             def row(t,a,b,d,e,f,g,c,shade,head=False):
                 colors = [30]*7 if head else [94,92,93,94,92,96,92]
                 if not classic:
                     colors = [96]*7 if head else [37,c,97,97,96,37,37]
+                if w < 43+len(now)-8:
+                    start = (t.ljust(len(now))+' ') if w>=len(now)+21 else ''
+                    size = min(10,w//2)
+                    line((colors[0],start),(colors[1],a[:size].ljust(size)),(colors[2],' '+b),bg=shade)
+                    return
                 fields = [' '+t.ljust(len(now))+' ',f' {a:10.10} ',f' {b:{n}.{n}} ',f'{d:>6.6} ']
                 if wide:
                     fields.extend([f'{e:>7.7} ',f' {f:6.6} ',f'{g:>9.9}'])
@@ -288,8 +293,11 @@ class Monitor:
                 self.extra[call]='Looking up...'
                 self.jobs.put(call)
             details=' / '.join(filter(None,[r['details'],self.extra.get(call)]))
-            def large():
+            def large(room):
                 if a.nobig or not target or set(call+target)-set(FONT):
+                    return
+                height=5 if a.font==1 else 7
+                if room<height:
                     return
                 length=len(call)+len(target)
                 scale=2 if a.font==3 or (not a.font and 11*length+4<=w) else 1
@@ -300,7 +308,7 @@ class Monitor:
                     gap=2
                     width+=length-2
                 if width>w and not a.wrap:
-                    if h-len(lines)>=23 and max(len(call),len(target))*(5*scale+1)-1<=w:
+                    if room>=height*2 and max(len(call),len(target))*(5*scale+1)-1<=w:
                         for word,c in [(call,color),(target,93)]:
                             for text in banner(word,a.font,scale,utf):
                                 line((c,text.center(w)),bg=bg)
@@ -313,55 +321,94 @@ class Monitor:
                 for i,(left,right) in enumerate(zip(banner(call,a.font,scale,utf,gap),banner(target,a.font,scale,utf,gap))):
                     mid='  >>  ' if i==(2 if a.font==1 else 3) else '      '
                     line((color if self.tui else 92,pad+left),(97,mid),(93,right),bg=bg)
-        if a.info or a.top is not None:
-            line((96,f' Up {int(time.monotonic()-self.started)}s   Load {os.getloadavg()[0]:.2f}   {os.uname().machine}   {self.radio if hasattr(self,"radio") else ""}'))
-        if self.groups_text:
-            line((96,self.groups_text))
-        extra_lines=len(lines)
-        if not self.tui:
-            line((36,'LASTQSO: '),(97,'*0.4*   ' if a.logo else '*0.4*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
-            line((36,'Modes: '),(97,'DMR   D-Star   NXDN   P25     '),(36,'Local: '),(97,now))
-            if h>=14 and a.top!=0:
-                table(self.history,min(a.top if a.top is not None else 6,h-extra_lines-12-(7 if h-extra_lines>=20 and not a.nobig else 0)))
-            line((31,'='*w))
-            if r:
-                if h-extra_lines>=20 and not a.nobig:
-                    large()
-                line((36,'='*w))
-                line((37,'Date: '),(94,r['stamp'][:10]),(37,'    Time: '),(94,stamp(r)),(37,'    Saved: '),(94,len(self.history)))
-                line((37,'From: '),(97,call.ljust(14)),(37,'To..: '),(97,r['target']))
-                line((37,'Mode: '),(96,mode.ljust(14)),(37,'Src.: '),(96,r['source']))
-                if details:
-                    line((37,'Station: '),(95,details))
-                line((93,'  QSO In Progress...' if active else '  QSO '+r.get('status','end').upper()),
-                     (97,'   '+duration(r)+' sec'),(92,'   BER '+r['BER']+'   RSSI '+r['RSSI']))
-            else:
-                line((93,'  Waiting for a QSO ...'))
-            line((36,' Ctrl-C exits'))
+        import textwrap
+        label='LAST QSO' if a.logo else 'Pi-Star   /   LAST QSO'
+        if h<7 or w<24:
+            line((97,(call+' > '+target) if r else 'Listening...'))
+            if r and h>=3:
+                line((color,mode+'  '+duration(r)+'s'))
+            if h>=2:
+                line((96,'Q quit' if self.tui else 'Ctrl-C exits'))
         else:
-            stripbar('LAST QSO' if a.logo else 'Pi-Star   /   LAST QSO',self.grid+'    '+now,'48;5;24')
-            if r and not self.activity and h>=10:
-                line(('1;92' if active else 96,'  '+('ON AIR' if active else 'LAST HEARD')),
-                     (97,'    '+mode+'   '+r['source']+'   '+stamp(r)),(93,'    '+duration(r)+' s'),bg='48;5;234')
-                if h-extra_lines>=20 and not a.nobig:
-                    line((97,''),bg='48;5;234')
-                    large()
-                    line((97,''),bg='48;5;234')
-                line(('1;97','  '+call), (96,'   →   ' if utf else '   >   '),(93,r['target']),bg='48;5;234')
-                if details:
-                    line((37,'  '+details),bg='48;5;234')
-                line((96,'  RSSI  '),(97,r['RSSI']),(96,'      BER  '),(97,r['BER']),bg='48;5;235')
+            if h>=12 and (a.info or a.top is not None):
+                line((96,f' Up {int(time.monotonic()-self.started)}s   Load {os.getloadavg()[0]:.2f}   {os.uname().machine}   {getattr(self,"radio","")}'))
+            if h>=13 and self.groups_text:
+                line((96,self.groups_text))
+            if not self.tui and w>=68 and h>=12:
+                line((36,'LASTQSO: '),(97,'*0.4*   ' if a.logo else '*0.4*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
+                line((36,'Modes: '),(97,'DMR   D-Star   NXDN   P25     '),(36,'Local: '),(97,now))
+            else:
+                right=self.grid+'    '+now
+                if len(label)+len(right)+3>w:
+                    label,right='LAST QSO',now
+                stripbar(label,right,'48;5;24' if self.tui else 0)
+            start=len(lines)
+            if r and not (self.tui and self.activity):
+                if self.tui:
+                    state='ON AIR' if active else 'LAST HEARD'
+                    meta=mode+'  '+r['source']+'  '+stamp(r)
+                    if len(state+meta)+14>w:
+                        meta=mode
+                    line(('1;92' if active else 96,' '+state),(97,'  '+meta),(93,'  '+duration(r)+'s'),bg='48;5;234')
+                elif w>=58 and h>=12:
+                    line((37,'Date: '),(94,r['stamp'][:10]),(37,'    Time: '),(94,stamp(r)),(37,'    Saved: '),(94,len(self.history)))
+                if not self.tui and w>=52:
+                    line((37,'From: '),(97,call.ljust(14)),(37,'To..: '),(97,r['target']))
+                else:
+                    dest=r['target'] if len(call+r['target'])+5<=w else target
+                    line(('1;97',' '+call),(96,' > '),(93,dest),bg='48;5;234' if self.tui else 0)
+                if not self.tui:
+                    line((37,'Mode: '),(96,mode),(37,'  Src: '),(96,r['source']+'  '+stamp(r) if w<58 else r['source']))
+                if details and h>=12:
+                    prefix='' if self.tui else 'Station: '
+                    for part in textwrap.wrap(prefix+details,w-2)[:min(3,h-11)]:
+                        line((95 if not self.tui else 37,' '+part),bg='48;5;234' if self.tui else 0)
+                metrics='BER '+r['BER']+'   RSSI '+r['RSSI']
+                if not self.tui:
+                    state='QSO In Progress...' if active else 'QSO '+r.get('status','end').upper()
+                    summary=state+'  '+duration(r)+' sec'
+                    if len(summary)+len(metrics)+4<=w:
+                        line((93,summary),(92,'    '+metrics))
+                        metrics=''
+                    else:
+                        line((93,summary if len(summary)<=w else state))
+                if metrics and len(lines)<h-1:
+                    line((96,metrics),bg='48;5;235' if self.tui else 0)
             elif not rows:
-                line((96,'  Listening for radio traffic ...'),bg='48;5;234')
-            page = max(0,h-len(lines)-3)
-            if a.top is not None and not self.activity:
-                page=min(page,a.top)
-            self.offset = min(self.offset,max(0,len(rows)-page))
-            stripbar('ACTIVITY',f'{len(active)} live   {len(self.history)} saved   +{self.offset}','48;5;236')
-            table(rows[self.offset:],page)
-            while len(lines)<h-1:
-                line((97,''),bg='48;5;234')
-            line(('1;96',' Q quit   V view   J/K scroll   G top'),(97,'    '+status),bg='48;5;24')
+                line((96,' Listening for radio traffic ...'))
+            # Reserve the contact and controls before allocating space to the banner.
+            body=lines[start:]
+            del lines[start:]
+            room=h-start-len(body)-1
+            if r and not (self.tui and self.activity):
+                large(room-(4 if self.tui else 3))
+            art=lines[start:]
+            del lines[start:]
+            room-=len(art)
+            if not self.tui:
+                if a.top!=0 and room>=2:
+                    table(self.history,min(room-1-(2 if art and room>=5 else 0),a.top if a.top is not None else len(self.history)))
+                if len(lines)+len(art)+len(body)+2<h:
+                    line((31,'='*w))
+                lines.extend(art)
+                if art and len(lines)+len(body)+1<h:
+                    line((36,'='*w))
+                lines.extend(body)
+                line((36,' Ctrl-C exits'))
+            else:
+                lines.extend(body[:1]+art+body[1:])
+                if room>=3 and (a.top!=0 or self.activity):
+                    page=room-2
+                    if a.top and not self.activity:
+                        page=min(page,a.top)
+                    self.offset=min(self.offset,max(0,len(rows)-page))
+                    info=f'{len(active)} live   {len(self.history)} saved   +{self.offset}' if w>=40 else f'{len(rows)}  +{self.offset}'
+                    stripbar('ACTIVITY',info,'48;5;236')
+                    table(rows[self.offset:],page)
+                while len(lines)<h-1:
+                    line((97,''),bg='48;5;234')
+                keys=' Q quit   V view   J/K scroll   G top' if w>=38 else ' Q quit  V view  J/K  G'
+                line(('1;96',keys),(97,'    '+status if len(keys+status)+4<=w else ''),bg='48;5;24')
         print('\033[H'+'\r\n'.join(s+'\033[K' for s in lines[:h])+'\033[J',end='',flush=True)
 
 def demo(q):
@@ -445,6 +492,7 @@ def main():
 
     count = 0
     previous,last = -1,0
+    last_size = None
     saved = None
     if m.tui:
         import termios, tty, select
@@ -472,7 +520,9 @@ def main():
             for key,r in list(m.active.items()):
                 if time.monotonic()-r['begin']>600:
                     m.finish(key,'timeout')
-            if count != previous or m.active or time.monotonic()-last > 1:
+            size = shutil.get_terminal_size()
+            if size != last_size or count != previous or m.active or time.monotonic()-last > 1:
+                last_size = size
                 previous,last = count,time.monotonic()
                 m.draw('REPLAY' if args.replay else 'DEMO' if args.demo else f'host/json   {count} messages')
             for i in range(100):

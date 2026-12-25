@@ -58,3 +58,7 @@ LastQSO runs in a terminal and reads MQTT. It does not drive the Nextion or acce
 ## License
 
 GNU General Public License version 3. See [LICENSE](LICENSE).
+
+## Resizing the terminal
+
+Both views adjust while running. Narrow windows use fewer history columns. The banner stacks when there is enough vertical space and disappears in short windows. Enlarge the window to bring it back. Use `-t 5` to limit history to five rows. To test resizing locally, install Python's pexpect package and run `python3 test_resize.py` from the repository.
