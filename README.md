@@ -8,6 +8,10 @@ Created with [OpenAI Codex](https://openai.com/codex/).
 
 **[Version 0.6](CHANGELOG.md)** brings bolder default colors, built-in drop shadows and optional FIGlet lettering to both views. [Compare fonts](#compare-fonts) or [browse all six colors](#compare-the-six-presets).
 
+### Startup animation
+
+Python classic, Python TUI and Go reveal the LastQSO logo from left to right in under a second. Press a key to dismiss it or add `--no-splash` to skip it. The key still performs its usual action. Python replay skips the animation automatically.
+
 ## Experimental Go dashboard
 
 The [Go preview](go/README.md) adds a tabbed dashboard for live radio activity, recent contacts, gateway events and system health. It runs as `~/lastqso-go` alongside the Python monitor. The main installer still installs only Python LastQSO.
@@ -17,6 +21,30 @@ To try the preview with sample data on Linux with Go 1.26 or newer, run this fro
 ```sh
 (cd go && go run . --demo)
 ```
+
+### Go dashboard tabs
+
+Press **1–4** or **Tab** to switch pages. These screenshots use only the built-in demo. Select an image to see it at full size.
+
+| Radio | Heard |
+| :---: | :---: |
+| [![LastQSO Go Radio tab](docs/screenshots/go/signal.png)](docs/screenshots/go/signal.png) | [![LastQSO Go Heard tab](docs/screenshots/go/heard.png)](docs/screenshots/go/heard.png) |
+
+| Links | System |
+| :---: | :---: |
+| [![LastQSO Go Links tab](docs/screenshots/go/links.png)](docs/screenshots/go/links.png) | [![LastQSO Go System tab](docs/screenshots/go/system.png)](docs/screenshots/go/system.png) |
+
+### Go color presets
+
+Press **C** to cycle palettes. To start on a specific tab and color, try `~/lastqso-go --demo --tab 4 --theme ocean`. The same Radio demo is shown below in all six palettes.
+
+| Signal | Amber | Ocean |
+| :---: | :---: | :---: |
+| [![LastQSO Go Signal palette](docs/screenshots/go/signal.png)](docs/screenshots/go/signal.png) | [![LastQSO Go Amber palette](docs/screenshots/go/amber.png)](docs/screenshots/go/amber.png) | [![LastQSO Go Ocean palette](docs/screenshots/go/ocean.png)](docs/screenshots/go/ocean.png) |
+
+| Violet | Ice | Phosphor |
+| :---: | :---: | :---: |
+| [![LastQSO Go Violet palette](docs/screenshots/go/violet.png)](docs/screenshots/go/violet.png) | [![LastQSO Go Ice palette](docs/screenshots/go/ice.png)](docs/screenshots/go/ice.png) | [![LastQSO Go Phosphor palette](docs/screenshots/go/phosphor.png)](docs/screenshots/go/phosphor.png) |
 
 ## Classic and interactive modes
 

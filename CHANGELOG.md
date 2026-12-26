@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added a short animated LastQSO logo to classic, TUI and Go. All three support `--no-splash`.
+- Added Go startup tab and palette selection, plus [demo screenshots of all four tabs and six palettes](README.md#go-dashboard-tabs).
+
 - Added the optional [Go dashboard preview](go/README.md) with four tabs, six palettes, local MQTT monitoring and an offline demo. Python 0.6 and its installer are unchanged.
 
 ## 0.6 — 2026-12-26

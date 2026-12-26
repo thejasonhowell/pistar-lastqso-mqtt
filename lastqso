@@ -93,12 +93,13 @@ def options():
         ('-12','12hr','12-hour clock'),('-c','csv','refresh RadioID user.csv'),
         ('-d','dat','refresh country-files.com cty.dat'),('-D','DXCC','show country from local cty.dat (use -d once)'),
         ('-e','errors','hide MQTT diagnostic messages'),('-F','FCC','query Callook for US license class'),
-        ('-i','info','expand hotspot telemetry'),('-l','logo','hide station branding (no startup animation)'),
+        ('-i','info','expand hotspot telemetry'),('-l','logo','hide station branding and skip startup animation'),
         ('-m','mono','disable colors'),('-n','nobig','hide large lettering'),
         ('-p','poll','poll BrandMeister for configured DMR ID every minute'),
         ('-w','wrap','clip oversized banners instead of splitting them'),
         ('-T','tui','interactive dashboard')]:
         p.add_argument(short,'--'+name,action='store_true',help=helptext)
+    p.add_argument('--no-splash',action='store_true',help='skip the startup animation')
     p.add_argument('--theme',choices=THEMES,help='start with a color preset')
     p.add_argument('--figlet',nargs='?',const='auto',choices=['auto','small','standard','big','shadow','smshadow','slant','block'],help='optional FIGlet banner, automatically sized if no name is given')
     p.add_argument('-f','--font',type=int,choices=range(1,6),help='compact, standard, wide, drop shadow, square')
@@ -675,6 +676,32 @@ def demo(q):
         q.put(json.dumps({mode:dict(action='end',slot=2)}))
         time.sleep(1)
 
+def splash(m):
+    import select
+    if (m.args.logo or m.args.no_splash or m.args.replay or not sys.stdin.isatty()
+            or not sys.stdout.isatty() or os.getenv('TERM')=='dumb'):
+        return
+    rows=list(banner('LASTQSO',2,1,True,2))
+    width=len(rows[0])
+    palette=THEMES[m.theme]
+    accent,bright=(palette[1],palette[2]) if palette else (51,46)
+    def paint(text,ink):
+        return text if m.args.mono else f'\033[1;38;5;{ink}m{text}\033[0m'
+    label='PI-STAR   /   '+('INTERACTIVE' if m.tui else 'CLASSIC')
+    start=time.monotonic()
+    for frame in range(14):
+        w,h=shutil.get_terminal_size()
+        if w<width+2 or h<12 or not (sys.stdout.encoding or '').lower().startswith('utf'):
+            return
+        edge=min(width,(frame+1)*4)
+        left=' '*((w-width)//2)
+        body=[left+paint(row[:max(0,edge-4)],accent)+paint(row[max(0,edge-4):edge],bright) for row in rows]
+        body+=['',left+paint('─'*edge,bright),left+paint(label.center(width),accent)]
+        print('\033[H\033[2J'+'\n'*((h-len(body))//2)+'\n'.join(body),end='',flush=True)
+        if select.select([0],[],[],max(0,start+(frame+1)*.06-time.monotonic()))[0]:
+            return
+
+
 def main():
     parser=options()
     if sys.argv[1:] in (['-h'],['--help']) and sys.stdout.isatty() and sys.stdin.isatty() and shutil.which('less'):
@@ -763,6 +790,7 @@ def main():
     try:
         if saved:
             tty.setcbreak(0)
+        splash(m)
         while True:
             if saved and select.select([0],[],[],0)[0]:
                 keys = os.read(0,64)

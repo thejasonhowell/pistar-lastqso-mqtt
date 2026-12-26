@@ -2,6 +2,10 @@
 
 An experimental terminal dashboard for Alpine-based Pi-Star hotspots. Built with OpenAI Codex using Go, Bubble Tea and Lip Gloss. Runs alongside [LastQSO MQTT](https://github.com/thejasonhowell/pistar-lastqso-mqtt) in a regular SSH session. No extra SSH server, listener or daemon.
 
+[View all four tabs](../README.md#go-dashboard-tabs) · [Compare all six palettes](../README.md#go-color-presets)
+
+Use `--tab 1` through `--tab 4` to choose a page. Select a startup palette with `--theme signal`, `amber`, `ocean`, `violet`, `ice` or `phosphor`. Add `--no-splash` or `-l` to skip the animated logo.
+
 ## Run
 
 Start in the repository root and run `cd go`. The [main installer](../install.sh) is for the Python version only.

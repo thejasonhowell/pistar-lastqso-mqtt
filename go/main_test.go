@@ -38,3 +38,19 @@ func TestSize(t *testing.T) {
 		}
 	}
 }
+
+func TestIntro(t *testing.T) {
+	m := model{intro: 1, w: 80, h: 24}
+	first := m.View().Content
+	for i := 0; i < 13; i++ {
+		next, _ := m.Update(frame{})
+		m = next.(model)
+	}
+	if m.View().Content == first || !strings.Contains(first, "GO DASHBOARD") {
+		t.Fatal("missing animation")
+	}
+	next, _ := m.Update(frame{})
+	if next.(model).intro != 0 {
+		t.Fatal("splash did not end")
+	}
+}

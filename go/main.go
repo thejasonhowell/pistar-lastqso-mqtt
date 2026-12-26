@@ -13,6 +13,7 @@ import (
 )
 
 type model struct {
+	intro                           int
 	w, h, tab, theme, offset, ticks int
 	demo, help                      bool
 	status                          string
@@ -35,16 +36,28 @@ func (m model) wait() tea.Msg {
 	return p
 }
 func (m model) Init() tea.Cmd {
-	if m.demo {
-		return pulse()
+	cmds := []tea.Cmd{pulse()}
+	if !m.demo {
+		cmds = append(cmds, m.wait)
 	}
-	return tea.Batch(pulse(), m.wait)
+	if m.intro > 0 {
+		cmds = append(cmds, advance)
+	}
+	return tea.Batch(cmds...)
 }
+
+type frame struct{}
+
+func advance() tea.Msg { time.Sleep(60 * time.Millisecond); return frame{} }
+
+var logo = []string{"#       ###    ####  #####   ###    ####   ### ", "#      #   #  #        #    #   #  #      #   #", "#      #   #  #        #    #   #  #      #   #", "#      #####   ###     #    #   #   ###   #   #", "#      #   #      #    #    # # #      #  #   #", "#      #   #      #    #    #  #       #  #   #", "#####  #   #  ####     #     ## #  ####    ### "}
+
 func (m *model) simulate() {
+	m.trend = "▁▂▂▃▄▆▅▃▂▃▅▄▃▂▁▂"
 	names := []string{"K9ABC", "W9XYZ", "K0QSO", "N0TEST"}
 	for i := 0; i < 4; i++ {
 		mode := []string{"DMR", "D-Star", "NXDN", "P25"}[i]
-		m.links[gateways[i]] = "Sample gateway event"
+		m.links[gateways[i]] = []string{"Example master   linking", "REF030 C   established", "TG 10200   linking", "TG 65000   linking"}[i]
 		m.rows = append(m.rows, contact{Callsign: names[i], Mode: mode, Target: []string{"TG 91", "REF030 C", "TG 65000", "TG 10200"}[i], Source: "network", Timestamp: time.Now().Add(-time.Duration(1+i) * time.Minute), Duration: 11.3})
 	}
 	m.active["DMR2"] = &contact{Callsign: "K9ABC", Mode: "DMR", Slot: "2", Target: "TG 91", Source: "RF", Timestamp: time.Now()}
@@ -52,6 +65,14 @@ func (m *model) simulate() {
 }
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case frame:
+		if m.intro > 0 {
+			m.intro++
+			if m.intro <= 14 {
+				return m, advance
+			}
+			m.intro = 0
+		}
 	case tea.WindowSizeMsg:
 		m.w = v.Width
 		m.h = v.Height
@@ -87,6 +108,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, pulse()
 	case tea.KeyPressMsg:
+		m.intro = 0
 		switch v.String() {
 		case "ctrl+c", "q":
 			return m, tea.Quit
@@ -130,6 +152,18 @@ func (m model) View() tea.View {
 	style := func(c string) l.Style { return l.NewStyle().Foreground(l.Color(c)).Bold(true) }
 	a, b, dim := style(th[1]), style(th[2]), style("245")
 	badge := l.NewStyle().Background(l.Color(th[1])).Foreground(l.Color("16")).Bold(true)
+	if m.intro > 0 && w >= len(logo[0])+2 && h >= 12 {
+		width := len(logo[0])
+		edge := min(width, m.intro*4)
+		cut := max(0, edge-4)
+		left := strings.Repeat(" ", (w-width)/2)
+		var rows []string
+		for _, r := range logo {
+			rows = append(rows, left+a.Render(strings.ReplaceAll(r[:cut], "#", "█"))+b.Render(strings.ReplaceAll(r[cut:edge], "#", "█")))
+		}
+		rows = append(rows, "", left+b.Render(strings.Repeat("─", edge)), left+a.Render(l.PlaceHorizontal(width, l.Center, "PI-STAR   /   GO DASHBOARD")))
+		return view(strings.Repeat("\n", (h-len(rows))/2) + strings.Join(rows, "\n"))
+	}
 	lines := []string{}
 	add := func(s string) { lines = append(lines, ansi.Truncate(s, w-1, "…")) }
 	add(badge.Render(" LASTQSO ") + b.Render("  "+m.status) + "   " + dim.Render(time.Now().Format("15:04:05")+"   "+th[0]))
@@ -240,10 +274,32 @@ func (m model) View() tea.View {
 }
 func main() {
 	demo := flag.Bool("demo", false, "sample data only")
+	skip := flag.Bool("no-splash", false, "skip startup animation")
+	flag.BoolVar(skip, "l", false, "skip startup animation")
+	tab := flag.Int("tab", 1, "starting page (1–4)")
+	theme := flag.String("theme", "signal", "signal, amber, ocean, violet, ice or phosphor")
 	flag.Parse()
+	if *tab < 1 || *tab > 4 {
+		flag.Usage()
+		os.Exit(2)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	m := model{demo: *demo, active: map[string]*contact{}, links: map[string]string{}, ch: make(chan packet, 128)}
+	m.tab = *tab - 1
+	m.theme = -1
+	for i, p := range themes {
+		if strings.EqualFold(*theme, p[0]) {
+			m.theme = i
+		}
+	}
+	if m.theme < 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if !*skip && os.Getenv("TERM") != "dumb" {
+		m.intro = 1
+	}
 	if *demo {
 		m.status = "DEMO"
 		m.simulate()
