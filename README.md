@@ -6,7 +6,7 @@ Inspired by [Ken Cormack’s pistar-lastqso](https://github.com/kencormack/pista
 
 Created with [OpenAI Codex](https://openai.com/codex/).
 
-**[Version 0.5.1 and changelog](CHANGELOG.md)** · Fixes a crash when multiple monitors save the same contact. After updating, restart each open LastQSO session.
+**[Version 0.6](CHANGELOG.md)** brings bolder default colors, built-in drop shadows and optional FIGlet lettering to both views. [Compare fonts](#compare-fonts) or [browse all six colors](#compare-the-six-presets).
 
 ## Classic and interactive modes
 
@@ -18,6 +18,7 @@ Both modes show hotspot telemetry and support six color presets. Press **C** to 
 | Expand telemetry | `~/lastqso -i` | `~/lastqso -T -i` |
 | Preview a preset offline | `~/lastqso --demo --theme phosphor` | `~/lastqso --demo -T --theme ocean` |
 | Cycle presets | **C** | **C** |
+| Cycle built-in fonts | **F** | **F** |
 | Exit | **Ctrl+C** | **Q** |
 
 ## Install or update
@@ -31,7 +32,38 @@ sh install.sh
 ~/lastqso --demo
 ```
 
-To update, run `git pull --ff-only` and then `sh install.sh` inside the repository. The installer backs up an existing `~/lastqso` before replacing it. It leaves history, system packages and radio settings alone. Live mode needs the Alpine package `mosquitto-clients`.
+To update, run `git pull --ff-only` and then `sh install.sh` inside the repository. Restart each running LastQSO session after installation. The installer backs up an existing `~/lastqso` before replacing it. It leaves history, system packages and radio settings alone. Live mode needs the Alpine package `mosquitto-clients`.
+
+## Fonts and session details
+
+The default renderer uses built-in lettering. In a color terminal, press **F** to cycle Auto, Small, Standard, Big, Shadow and Square. This changes the current session only. The command-line flag `-F` still enables FCC lookups.
+
+| Example | Effect |
+| --- | --- |
+| `~/lastqso -f 4` | Built-in block letters with a drop shadow |
+| `~/lastqso --figlet shadow` | Optional FIGlet shadow lettering |
+| `~/lastqso --figlet smshadow` | Compact FIGlet shadow lettering |
+| `~/lastqso -T --figlet` | Interactive dashboard with width-based FIGlet sizing |
+| `~/lastqso -i` | Expanded telemetry, session runtime, completed contacts by mode and calls under two seconds |
+
+### Choose a font
+
+Use `-f 1` for Small, `-f 2` for Standard, `-f 3` for Big, `-f 4` for Shadow or `-f 5` for Square. Omit the flag for automatic sizing. Use `-n` to hide banners.
+
+FIGlet is optional. Install the `figlet` package with its fonts to use `--figlet`. Run `~/lastqso --demo --figlet shadow` to try it offline. Add `-T` for the interactive dashboard. Named fonts include `small`, `standard`, `big`, `shadow`, `smshadow`, `slant` and `block`.
+
+With no font name, `--figlet` requests Small below 80 columns, Standard through 120, and Big above 120. If lettering cannot fit, LastQSO can stack the two banners, use smaller or built-in letters, or hide the banner in a short window.
+
+### Compare fonts
+
+Each pair uses the Original palette with expanded telemetry and sample contacts. Select an image to see it at full size.
+
+| Classic | Interactive TUI |
+| :---: | :---: |
+| **Built-in Shadow** · `-f 4`<br>[![Built-in Shadow in classic mode](docs/screenshots/block-shadow-classic.png)](docs/screenshots/block-shadow-classic.png) | **Built-in Shadow** · `-f 4`<br>[![Built-in Shadow in tui mode](docs/screenshots/block-shadow-tui.png)](docs/screenshots/block-shadow-tui.png) |
+| **FIGlet Shadow** · `--figlet shadow`<br>[![FIGlet Shadow in classic mode](docs/screenshots/shadow-classic.png)](docs/screenshots/shadow-classic.png) | **FIGlet Shadow** · `--figlet shadow`<br>[![FIGlet Shadow in tui mode](docs/screenshots/shadow-tui.png)](docs/screenshots/shadow-tui.png) |
+| **FIGlet Small Shadow** · `--figlet smshadow`<br>[![FIGlet Small Shadow in classic mode](docs/screenshots/smshadow-classic.png)](docs/screenshots/smshadow-classic.png) | **FIGlet Small Shadow** · `--figlet smshadow`<br>[![FIGlet Small Shadow in tui mode](docs/screenshots/smshadow-tui.png)](docs/screenshots/smshadow-tui.png) |
+| **FIGlet Slant** · `--figlet slant`<br>[![FIGlet Slant in classic mode](docs/screenshots/slant-classic.png)](docs/screenshots/slant-classic.png) | **FIGlet Slant** · `--figlet slant`<br>[![FIGlet Slant in tui mode](docs/screenshots/slant-tui.png)](docs/screenshots/slant-tui.png) |
 
 ## Color presets
 
@@ -39,7 +71,7 @@ Press **C** in classic or interactive mode to cycle through Original, Phosphor, 
 
 | `--theme` value | Appearance |
 | --- | --- |
-| `original` | Classic multicolor palette |
+| `original` | Bold green, yellow, cyan and white on black |
 | `phosphor` | Green on black |
 | `amber` | Warm gold and orange |
 | `ocean` | Cyan and deep blue |
@@ -86,9 +118,11 @@ Run on the hotspot as an ordinary user. Live mode requires mosquitto_sub and a b
 ~/lastqso --tui
 ```
 
-In the TUI, press V to switch views, J/K to scroll or G to return to the latest contact. Use --home-grid with your Maidenhead locator for distance estimates. The monitor saves up to 100 contacts in ~/.lastqso/history.json. Keep this directory private.
+In the TUI, press V to switch views, J/K to scroll one row, Page Up or Page Down to scroll a page or G to return to the latest contact. Use --home-grid with your Maidenhead locator for distance estimates. The monitor saves up to 100 contacts in ~/.lastqso/history.json. Keep this directory private.
 
-The optional -F and -g lookups send callsigns to Callook. Polling with -p sends the configured DMR ID to BrandMeister. Database downloads use RadioID and Country Files. Replay accepts MQTT JSON lines, not legacy text logs. Fonts are built in.
+Run `~/lastqso --help` for all options. When the help opens in `less`, use the arrow keys or Page Up and Page Down to scroll and Q to exit.
+
+The optional -F and -g lookups send callsigns to Callook. Polling with -p sends the configured DMR ID to BrandMeister. Database downloads use RadioID and Country Files. Replay accepts MQTT JSON lines, not legacy text logs. The default fonts are built in.
 
 ## Development hotspot
 

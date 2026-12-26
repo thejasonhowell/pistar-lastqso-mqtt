@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi-Star LastQSO 0.5.1 — read-only Pi-Star MQTT monitor."""
+"""Pi-Star LastQSO 0.6 — read-only Pi-Star MQTT monitor."""
 import argparse, csv, json, math, os, queue, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
@@ -14,6 +14,34 @@ THEMES = {
     'violet': (225, 213, 231, 147, 54, 233),
     'ice': (252, 117, 231, 153, 238, 235),
 }
+
+from functools import lru_cache
+
+def bold_style(bg, color):
+    code=int(str(color).split(';')[-1])
+    if bg==46:
+        return '1;48;5;51;38;5;16'
+    if bg in ('48;5;24','48;5;236'):
+        return '1;48;5;19;38;5;231'
+    back={'48;5;235':234,'48;5;23':22}.get(bg,16)
+    ink={31:196,36:45,37:231,92:46,93:226,94:39,95:201,96:51,97:231}.get(code,231)
+    return f'1;48;5;{back};38;5;{ink}'
+
+@lru_cache(maxsize=64)
+def figlet_rows(word, name):
+    private=BASE/'figlet'/'usr'
+    exe=private/'bin'/'figlet'
+    cmd=[str(exe),'-d',str(private/'share'/'figlet'/'fonts')] if exe.is_file() else ['figlet']
+    try:
+        result=subprocess.run(cmd+['-f',name,'-w','1024'],input=word+'\n',
+                              capture_output=True,text=True,timeout=2,check=True)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return ()
+    rows=result.stdout.rstrip().splitlines()
+    if not rows or any(re.search(r'[^ -~]',s) for s in rows):
+        return ()
+    width=max(map(len,rows))
+    return tuple(s.ljust(width) for s in rows)
 
 def themed(bg, color, palette):
     text,accent,high,secondary,header,stripe=palette
@@ -43,7 +71,15 @@ def clean(x):
     return re.sub(r'[^ -~]', '', str(x or ''))[:100].strip()
 
 def banner(word,font,scale,utf,gap=1):
-    ink = {4:'▓',5:'■'}.get(font,'█') if utf else '#'
+    if font==4:
+        rows=list(banner(word,2,scale,utf,gap))
+        prev=' '*len(rows[0])
+        for row in rows+[' '*len(prev)]:
+            yield ''.join(c if c!=' ' or d==' ' else ('░' if utf else '.')
+                          for c,d in zip(row+' ',' '+prev))
+            prev=row
+        return
+    ink = {5:'■'}.get(font,'█') if utf else '#'
     for y in ([0,1,3,5,6] if font==1 else range(7)):
         def glyph(c):
             bits = int(FONT[c][2*y:2*y+2],16)
@@ -52,7 +88,7 @@ def banner(word,font,scale,utf,gap=1):
 
 def options():
     p = argparse.ArgumentParser(description=__doc__,allow_abbrev=False,
-        epilog='External lookups are opt-in. Replay accepts host/json JSON lines. Fonts are built in.')
+        epilog='External lookups are opt-in. Replay accepts host/json JSON lines. Built-in fonts are the default. Press F to cycle fonts and C for colors. Try --figlet shadow or -f 4.')
     for short,name,helptext in [
         ('-12','12hr','12-hour clock'),('-c','csv','refresh RadioID user.csv'),
         ('-d','dat','refresh country-files.com cty.dat'),('-D','DXCC','show country from local cty.dat (use -d once)'),
@@ -64,11 +100,12 @@ def options():
         ('-T','tui','interactive dashboard')]:
         p.add_argument(short,'--'+name,action='store_true',help=helptext)
     p.add_argument('--theme',choices=THEMES,help='start with a color preset')
-    p.add_argument('-f','--font',type=int,choices=range(1,6),help='compact, standard, wide, shaded, square')
+    p.add_argument('--figlet',nargs='?',const='auto',choices=['auto','small','standard','big','shadow','smshadow','slant','block'],help='optional FIGlet banner, automatically sized if no name is given')
+    p.add_argument('-f','--font',type=int,choices=range(1,6),help='compact, standard, wide, drop shadow, square')
     p.add_argument('-g','--grid',nargs='?',const=True,metavar='LOCATOR',help='query Callook for US grid, or set home locator')
     p.add_argument('--home-grid',default='')
     p.add_argument('-t','--top',nargs='?',type=int,const=5,metavar='ROWS',help='system panel and recent contacts')
-    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.5.1')
+    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.6')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--demo',action='store_true')
     group.add_argument('-r','--replay',type=Path,help='replay MQTT JSON lines without writing history')
@@ -259,6 +296,9 @@ class Monitor:
         self.args = options().parse_args([])
         self.jobs,self.extra,self.groups_text = queue.Queue(),{},''
         self.next_sample=0
+        self.started=time.monotonic()
+        self.counts=dict.fromkeys(MODES,0)
+        self.short_calls=0
         self.people = {}
         self.groups = {}
         self.pending = []
@@ -321,8 +361,12 @@ class Monitor:
         r = self.active.pop(key,None)
         if not r:
             return
-        r['seconds'] = round(time.monotonic()-r.pop('begin'),1)
+        elapsed=time.monotonic()-r.pop('begin')
+        r['seconds'] = round(elapsed,1)
         r['status'] = reason
+        self.counts[r['mode']]+=1
+        if elapsed<2:
+            self.short_calls+=1
         self.history = [r]+self.history[:99]
         if self.path:
             self.pending = [r]+self.pending[:99]
@@ -405,6 +449,9 @@ class Monitor:
             status='History unsaved'
         palette=THEMES[self.theme]
         hint='  C '+self.theme.title() if self.can_cycle else ''
+        if self.can_cycle and not a.nobig and w>=43:
+            face=a.figlet or ('Auto','Small','Standard','Big','Shadow','Square')[a.font or 0]
+            hint+='  F '+face
         lines = []
         def line(*parts,bg=0):
             if a.mono:
@@ -414,7 +461,7 @@ class Monitor:
             out = ''
             for color,s in parts:
                 s = str(s)[:left]
-                style=themed(bg,color,palette) if palette else f'{bg};{color}'
+                style=themed(bg,color,palette) if palette else bold_style(bg,color)
                 out += f'\033[0;{style}m'+s
                 left -= len(s)
             lines.append(out+' '*left+'\033[0m')
@@ -455,33 +502,52 @@ class Monitor:
                 self.jobs.put(call)
             details=' / '.join(filter(None,[r['details'],self.extra.get(call)]))
             def large(room):
-                if a.nobig or not target or set(call+target)-set(FONT):
+                if a.nobig or not target or room<4 or set(call+target)-set(FONT):
                     return
-                height=5 if a.font==1 else 7
-                if room<height:
-                    return
-                length=len(call)+len(target)
-                scale=2 if a.font==3 or (not a.font and 11*length+4<=w) else 1
-                width=(5*scale+1)*length+4
                 bg='48;5;234' if self.tui else 0
-                gap=1
-                if width+length-2<=w:
-                    gap=2
-                    width+=length-2
-                if width>w and not a.wrap:
-                    if room>=height*2 and max(len(call),len(target))*(5*scale+1)-1<=w:
-                        for word,c in [(call,color),(target,93)]:
-                            for text in banner(word,a.font,scale,utf):
-                                line((c,text.center(w)),bg=bg)
+                def pair(left,right,clip=False):
+                    if not left or not right:
+                        return False
+                    height=max(len(left),len(right))
+                    width=len(left[0])+6+len(right[0])
+                    if height>room:
+                        return False
+                    if width>w and not clip:
+                        if len(left)+len(right)>room or max(len(left[0]),len(right[0]))>w:
+                            return False
+                        for block,c in ((left,color),(right,93)):
+                            for s in block:
+                                line((c,s.center(w)),bg=bg)
+                        return True
+                    pad=' '*max(0,(w-width)//2)
+                    for i in range(height):
+                        l=left[i] if i<len(left) else ' '*len(left[0])
+                        rgt=right[i] if i<len(right) else ''
+                        mid='  >>  ' if i==height//2 else '      '
+                        line((color if self.tui else 92,pad+l),(97,mid),(93,rgt),bg=bg)
+                    return True
+                if a.figlet:
+                    name=a.figlet
+                    if name=='auto':
+                        name='small' if cols<80 else 'standard' if cols<=120 else 'big'
+                    if pair(figlet_rows(call,name),figlet_rows(target,name),a.wrap):
                         return
-                    if scale==2 and 6*length+4<=w:
-                        scale,width=1,6*length+4
-                    else:
+                    if name=='shadow' and pair(figlet_rows(call,'smshadow'),figlet_rows(target,'smshadow')):
                         return
-                pad=' '*((w-width)//2)
-                for i,(left,right) in enumerate(zip(banner(call,a.font,scale,utf,gap),banner(target,a.font,scale,utf,gap))):
-                    mid='  >>  ' if i==(2 if a.font==1 else 3) else '      '
-                    line((color if self.tui else 92,pad+left),(97,mid),(93,right),bg=bg)
+                font=a.font or (1 if cols<80 else 2)
+                scale=2 if font==3 or (not a.font and cols>120) else 1
+                def blocks(scale,gap):
+                    return [tuple(banner(word,font,scale,utf,gap)) for word in (call,target)]
+                for size in range(scale,0,-1):
+                    for gap in (2,1):
+                        left,right=blocks(size,gap)
+                        if len(left[0])+len(right[0])+6<=w and pair(left,right):
+                            return
+                    if a.wrap or (len(left)+len(right)<=room and max(len(left[0]),len(right[0]))<=w):
+                        if pair(left,right,a.wrap):
+                            return
+                if font==4 and room>=7:
+                    pair(left[:7],right[:7],a.wrap)
         import textwrap
         label='LAST QSO' if a.logo else 'Pi-Star   /   LAST QSO'
         if h<7 or w<24:
@@ -508,10 +574,14 @@ class Monitor:
                 if parts:
                     line((96,' '+'  '.join(parts)),bg='48;5;235' if self.tui else 0)
                     budget-=1
+            if expanded and h>=20:
+                elapsed=int(time.monotonic()-self.started)
+                counts='  '.join(f'{k} {v}' for k,v in self.counts.items())
+                line((93,f' Session {elapsed//3600}:{elapsed//60%60:02}:{elapsed%60:02}  '),(96,counts),(93,f'  <2s {self.short_calls}'))
             if h>=13 and self.groups_text:
                 line((96,self.groups_text))
             if not self.tui and w>=68 and h>=12:
-                line((36,'LASTQSO: '),(97,'*0.5.1*   ' if a.logo else '*0.5.1*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
+                line((36,'LASTQSO: '),(97,'*0.6*   ' if a.logo else '*0.6*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
                 line((36,'Modes: '),(97,(self.enabled or 'unknown')+'   '),(36,'Local: '),(97,now))
             else:
                 right=self.grid+'    '+now
@@ -559,7 +629,7 @@ class Monitor:
             del lines[start:]
             room=h-start-len(body)-1
             if r and not (self.tui and self.activity):
-                large(room-(4 if self.tui else 3))
+                large(room-(0 if a.font or a.figlet else 4 if self.tui else 3))
             art=lines[start:]
             del lines[start:]
             room-=len(art)
@@ -579,6 +649,7 @@ class Monitor:
                     page=room-2
                     if a.top and not self.activity:
                         page=min(page,a.top)
+                    self.page_size=page
                     self.offset=min(self.offset,max(0,len(rows)-page))
                     info=f'{len(active)} live   {len(self.history)} saved   +{self.offset}' if w>=40 else f'{len(rows)}  +{self.offset}'
                     stripbar('ACTIVITY',info,'48;5;236')
@@ -606,7 +677,12 @@ def demo(q):
 
 def main():
     parser=options()
+    if sys.argv[1:] in (['-h'],['--help']) and sys.stdout.isatty() and sys.stdin.isatty() and shutil.which('less'):
+        subprocess.run(['less'],input=parser.format_help(),text=True)
+        return
     args=parser.parse_args()
+    if args.figlet and not args.nobig and not figlet_rows('A', 'standard' if args.figlet=='auto' else args.figlet):
+        parser.error('FIGlet or selected font unavailable. Try -f 4 for built-in shadows.')
     if args.DXCC and not args.dat and not (BASE/'cty.dat').exists():
         args.dat=True
     if args.tui and not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -692,13 +768,20 @@ def main():
                 keys = os.read(0,64)
                 if not keys:
                     break
+                if m.tui:
+                    step=getattr(m,'page_size',1)
+                    m.offset=max(0,m.offset+step*(keys.count(b'\x1b[6~')-keys.count(b'\x1b[5~')))
                 keys = keys.replace(b'\x1b[A',b'k').replace(b'\x1b[B',b'j')
+                keys = keys.replace(b'\x1b[6~',b'').replace(b'\x1b[5~',b'')
                 keys = re.sub(rb'\x1b(?:\[[0-9;?]*|O)[A-Za-z~]',b'',keys).lower()
                 if m.tui and b'q' in keys:
                     break
                 for keypress in keys.decode('ascii','ignore'):
                     if keypress == 'c' and m.can_cycle:
                         m.cycle()
+                    elif keypress=='f' and m.can_cycle and not args.nobig:
+                        args.figlet=None
+                        args.font=((args.font or 0)+1)%6 or None
                     elif not m.tui:
                         continue
                     elif keypress == 'v':

@@ -1,5 +1,14 @@
 # Pi-Star LastQSO MQTT changelog
 
+## 0.6 — 2026-12-26
+
+- Updated the Original palette in classic and interactive modes with bold green, yellow, cyan and white lettering on black. The five alternate palettes are unchanged.
+- Added a built-in drop shadow with `-f 4`. Press **F** in a color terminal to cycle built-in fonts for the current session.
+- Added optional `--figlet` rendering with named fonts, width-based sizing and cached output. Built-in lettering remains the default.
+- Added session runtime, completed contacts by mode and a count of contacts shorter than two seconds to the expanded panel when space permits.
+- Added Page Up and Page Down in the interactive history and scrollable terminal help when `less` is available.
+- Added font layout and cache tests. Refreshed the [color gallery](README.md#compare-the-six-presets) and added [side-by-side font examples](README.md#compare-fonts).
+
 ## 0.5.1 — 2026-12-26
 
 ### Fixed
