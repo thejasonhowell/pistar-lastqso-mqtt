@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pi-Star LastQSO 0.5 — read-only Pi-Star MQTT monitor."""
+"""Pi-Star LastQSO 0.5.1 — read-only Pi-Star MQTT monitor."""
 import argparse, csv, json, math, os, queue, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
@@ -68,7 +68,7 @@ def options():
     p.add_argument('-g','--grid',nargs='?',const=True,metavar='LOCATOR',help='query Callook for US grid, or set home locator')
     p.add_argument('--home-grid',default='')
     p.add_argument('-t','--top',nargs='?',type=int,const=5,metavar='ROWS',help='system panel and recent contacts')
-    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.5')
+    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.5.1')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--demo',action='store_true')
     group.add_argument('-r','--replay',type=Path,help='replay MQTT JSON lines without writing history')
@@ -261,9 +261,13 @@ class Monitor:
         self.next_sample=0
         self.people = {}
         self.groups = {}
+        self.pending = []
+        self.history_error = False
         if path:
-            if path.exists():
-                self.history = json.loads(path.read_text())[:100]
+            try:
+                self.history = self.read_history()
+            except (OSError, ValueError):
+                self.history_error = True
             for name,table in [('stations',self.people),('groups',self.groups)]:
                 file = path.parent/(name+'.csv')
                 if file.exists():
@@ -274,6 +278,45 @@ class Monitor:
                             elif name=='groups' and len(row)==3:
                                 table[tuple(row[:2])] = clean(row[2])
 
+    def read_history(self):
+        try:
+            rows = json.loads(self.path.read_text())
+        except FileNotFoundError:
+            return []
+        if not isinstance(rows, list) or not all(isinstance(x, dict) for x in rows):
+            raise ValueError('Invalid history')
+        return rows[:100]
+
+    def save_history(self):
+        import fcntl, tempfile
+        from contextlib import suppress
+        # Lock a stable sibling because replacing history changes its inode.
+        with self.path.with_suffix('.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            rows = self.read_history()
+            fields = ('stamp','mode','slot','call','target','source')
+            def identity(row):
+                return tuple(row.get(field) for field in fields)
+            # Two monitors often receive the same MQTT end event.
+            for record in reversed(self.pending):
+                if not any(identity(row) == identity(record) for row in rows):
+                    rows.insert(0, record)
+            rows = rows[:100]
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=self.path.parent, prefix='.history-',
+                                                 suffix='.tmp', delete=False) as out:
+                    tmp = Path(out.name)
+                    out.write(json.dumps(rows).encode('utf-8'))
+                tmp.replace(self.path)
+                tmp = None
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink()
+            self.history = rows
+            self.pending.clear()
+
     def finish(self,key,reason):
         r = self.active.pop(key,None)
         if not r:
@@ -282,9 +325,13 @@ class Monitor:
         r['status'] = reason
         self.history = [r]+self.history[:99]
         if self.path:
-            tmp = self.path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(self.history))
-            tmp.replace(self.path)
+            self.pending = [r]+self.pending[:99]
+            try:
+                self.save_history()
+                self.history_error = False
+            except (OSError, ValueError):
+                # Keep monitoring and retry on the next completed contact.
+                self.history_error = True
 
     def feed(self,obj):
         if not isinstance(obj,dict):
@@ -354,6 +401,8 @@ class Monitor:
         now=clock(time.strftime('%H:%M:%S'))
         def stamp(x):
             return clock(x['stamp'][11:])
+        if self.history_error:
+            status='History unsaved'
         palette=THEMES[self.theme]
         hint='  C '+self.theme.title() if self.can_cycle else ''
         lines = []
@@ -462,7 +511,7 @@ class Monitor:
             if h>=13 and self.groups_text:
                 line((96,self.groups_text))
             if not self.tui and w>=68 and h>=12:
-                line((36,'LASTQSO: '),(97,'*0.5*   ' if a.logo else '*0.5*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
+                line((36,'LASTQSO: '),(97,'*0.5.1*   ' if a.logo else '*0.5.1*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
                 line((36,'Modes: '),(97,(self.enabled or 'unknown')+'   '),(36,'Local: '),(97,now))
             else:
                 right=self.grid+'    '+now

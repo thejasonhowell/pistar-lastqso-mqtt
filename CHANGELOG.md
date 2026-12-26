@@ -1,0 +1,28 @@
+# Pi-Star LastQSO MQTT changelog
+
+## 0.5.1 — 2026-12-26
+
+### Fixed
+
+- Classic and interactive monitors can now save history at the same time. Previously, two sessions could both write `history.tmp`. When one renamed it, the other could exit with `FileNotFoundError`.
+- Each save now uses a unique temporary file. A shared lock lets each writer read the latest history, merge new contacts and replace the file atomically. Matching contacts with the same timestamp, mode, slot, callsign, destination and source are saved once.
+- If a save fails, monitoring continues. LastQSO keeps up to 100 pending contacts in memory and retries on the next completed contact. Invalid JSON is left untouched.
+
+### Tested
+
+- Added a four-process regression test for overlapping saves, duplicate events, a failed rename, recovery and invalid JSON.
+
+**Updating from an earlier version** — Follow the [update instructions](README.md#install-or-update), then restart every open LastQSO session so all writers use the fix. Existing history stays in place. No hotspot reboot is needed.
+
+## 0.5 — 2026-12-26
+
+- Added a hotspot panel to both views with five-second updates for temperature, load, memory, uptime, Wi-Fi signal, storage and available radio settings. Use `-i` for expanded details.
+- Added Original, Phosphor, Amber, Ocean, Violet and Ice presets. Press **C** to cycle colors or use `--theme` at startup. Live sessions remember classic and TUI choices separately.
+- Added telemetry and color tests plus a [side-by-side screenshot gallery](README.md#compare-the-six-presets) for all six presets.
+
+## 0.4 — 2026-12-25
+
+- Published the first public version for Alpine-based Pi-Star hotspots, with local MQTT monitoring for DMR, D-Star, NXDN and P25.
+- Added classic and interactive views with large callsigns, recent contacts, demo and replay modes, and optional lookups.
+- Made both views adapt to terminal resizing. Narrow windows show fewer columns, and short windows prioritize contact details.
+- Included a per-user installer with backups, terminal tests and the GPL-3.0 license.

@@ -6,9 +6,11 @@ Inspired by [Ken Cormack’s pistar-lastqso](https://github.com/kencormack/pista
 
 Created with [OpenAI Codex](https://openai.com/codex/).
 
+**[Version 0.5.1 and changelog](CHANGELOG.md)** · Fixes a crash when multiple monitors save the same contact. After updating, restart each open LastQSO session.
+
 ## Classic and interactive modes
 
-Version 0.5 adds hotspot telemetry and six color presets to both modes. Press **C** to change colors without restarting the monitor.
+Both modes show hotspot telemetry and support six color presets. Press **C** to change colors without restarting the monitor.
 
 | Action | Classic | Interactive TUI |
 | --- | --- | --- |
