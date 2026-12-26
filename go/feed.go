@@ -61,7 +61,7 @@ func history() []contact {
 }
 func subscribe(ctx context.Context, ch chan packet) {
 	defer close(ch)
-	args := []string{"-h", "127.0.0.1", "-v", "-t", "host/json"}
+	args := []string{"-h", "127.0.0.1", "-F", "%r %t %p", "-t", "host/json"}
 	for _, n := range gateways {
 		args = append(args, "-t", n+"-gateway/json")
 	}
@@ -73,7 +73,11 @@ func subscribe(ctx context.Context, ch chan packet) {
 	scan := bufio.NewScanner(pipe)
 	scan.Buffer(nil, 1024*1024)
 	for scan.Scan() {
-		t, s, ok := strings.Cut(scan.Text(), " ")
+		retained, line, _ := strings.Cut(scan.Text(), " ")
+		t, s, ok := strings.Cut(line, " ")
+		if t == "host/json" && retained != "0" {
+			continue
+		}
 		if ok {
 			select {
 			case ch <- packet{t, []byte(s)}:
@@ -91,7 +95,7 @@ func subscribe(ctx context.Context, ch chan packet) {
 
 var gateways = []string{"dmr", "dstar", "p25", "nxdn"}
 
-func (m *model) feed(p packet) {
+func (m *model) feed(p packet) (started *contact) {
 	var data map[string]map[string]any
 	if json.Unmarshal(p.body, &data) != nil {
 		return
@@ -151,7 +155,13 @@ func (m *model) feed(p packet) {
 			} else if g := str(d["group"]); g == "yes" || g == "true" || g == "1" {
 				dest = "TG " + dest
 			}
+			if prev := m.active[key]; prev != nil && prev.Callsign == call && prev.Target == dest && prev.Source == str(d["source"]) {
+				continue
+			}
 			m.active[key] = &contact{Callsign: call, Target: dest, Mode: mode, Slot: slot, Source: str(d["source"]), Timestamp: time.Now()}
+			if call != "" {
+				started = m.active[key]
+			}
 		case "end", "lost":
 			if r := m.active[key]; r != nil {
 				r.Duration = time.Since(r.Timestamp).Seconds()
@@ -160,6 +170,7 @@ func (m *model) feed(p packet) {
 			}
 		}
 	}
+	return started
 }
 
 type health struct {

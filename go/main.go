@@ -13,6 +13,9 @@ import (
 )
 
 type model struct {
+	notify                          bool
+	alert                           string
+	until                           time.Time
 	intro                           int
 	w, h, tab, theme, offset, ticks int
 	demo, help                      bool
@@ -77,7 +80,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.w = v.Width
 		m.h = v.Height
 	case packet:
-		m.feed(v)
+		started := m.feed(v)
+		if m.notify && started != nil {
+			m.status = "MQTT"
+			cmd := m.announce(started, false)
+			return m, tea.Batch(cmd, m.wait)
+		}
 		m.status = "MQTT"
 		return m, m.wait
 	case offline:
@@ -91,7 +99,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			r.RSSI = &level
 		}
 		for k, r := range m.active {
-			if time.Since(r.Timestamp) > 10*time.Minute {
+			if !m.demo && time.Since(r.Timestamp) > 10*time.Minute {
 				delete(m.active, k)
 			}
 		}
@@ -116,6 +124,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.help = !m.help
 		case "esc":
 			m.help = false
+		case "n":
+			m.notify = !m.notify
+			m.alert = ""
+		case "t":
+			if m.notify {
+				cmd := m.announce(&contact{Callsign: "K9ABC", Mode: "DMR", Slot: "2", Target: "TG 91"}, true)
+				return m, cmd
+			}
 		case "c":
 			m.theme = (m.theme + 1) % len(themes)
 		case "tab", "right":
@@ -185,7 +201,7 @@ func (m model) View() tea.View {
 	field := func(k, s string) { add(dim.Render(fmt.Sprintf(" %-12s", k)) + a.Render(s)) }
 	z := m.health
 	if m.help {
-		for _, s := range []string{"KEYBOARD", "Tab / arrows    Change page", "1–4             Jump to page", "J / K           Scroll contacts", "G               Newest contact", "C               Change palette", "? / Esc         Close help", "Q               Exit"} {
+		for _, s := range []string{"KEYBOARD", "Tab / arrows    Change page", "1–4             Jump to page", "J / K           Scroll contacts", "G               Newest contact", "C               Change palette", "? / Esc         Close help", "N               Toggle alerts", "T               Test enabled alerts", "Q               Exit"} {
 			add(a.Render(s))
 		}
 	} else {
@@ -269,10 +285,19 @@ func (m model) View() tea.View {
 	for len(lines) < h-1 {
 		lines = append(lines, "")
 	}
-	add(a.Render(" Q quit  Tab next  C color  ? help"))
+	hint := "N off"
+	if m.notify {
+		hint = "N on"
+	}
+	if m.alert != "" && time.Now().Before(m.until) {
+		add(badge.Render(" " + m.alert + " "))
+	} else {
+		add(a.Render(" " + hint + "  Q quit  Tab next  C color  ? help"))
+	}
 	return view(strings.Join(lines, "\n"))
 }
 func main() {
+	notify := flag.Bool("notify", false, "enable desktop QSO alerts via OSC 777")
 	demo := flag.Bool("demo", false, "sample data only")
 	skip := flag.Bool("no-splash", false, "skip startup animation")
 	flag.BoolVar(skip, "l", false, "skip startup animation")
@@ -285,7 +310,7 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	m := model{demo: *demo, active: map[string]*contact{}, links: map[string]string{}, ch: make(chan packet, 128)}
+	m := model{notify: *notify, demo: *demo, active: map[string]*contact{}, links: map[string]string{}, ch: make(chan packet, 128)}
 	m.tab = *tab - 1
 	m.theme = -1
 	for i, p := range themes {

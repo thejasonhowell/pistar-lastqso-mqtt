@@ -16,6 +16,8 @@ Python classic, Python TUI and Go reveal the LastQSO logo from left to right in 
 
 The [Go preview](go/README.md) adds a tabbed dashboard for live radio activity, recent contacts, gateway events and system health. It runs as `~/lastqso-go` alongside the Python monitor. The main installer still installs only Python LastQSO.
 
+**[Desktop alerts over SSH](go/README.md#desktop-alerts-over-ssh)** are optional. Run `~/lastqso-go --notify` in Warp or another OSC 777 terminal. Press **N** to toggle alerts and **T** to test while enabled. Contact details may appear on your lock screen.
+
 To try the preview with sample data on Linux with Go 1.26 or newer, run this from the repository root.
 
 ```sh

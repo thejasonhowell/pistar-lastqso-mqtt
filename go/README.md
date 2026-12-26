@@ -31,3 +31,9 @@ Copy `bin/lastqso-go` to `~/lastqso-go` on the hotspot, run `chmod 700 ~/lastqso
 The newest active call is shown on Radio. Heard keeps up to 100 recent contacts in memory. Live parsing covers DMR, D-Star, P25 and NXDN. A missed start may leave a contact out of the session. Links shows retained events, which can be stale. System samples local Linux readings every five seconds. Restart the dashboard if the MQTT client exits.
 
 This preview has no persistent preferences, classic mode or FIGlet integration. It leaves Python LastQSO history and configuration untouched. Quit and remove the standalone executable to uninstall.
+
+## Desktop alerts over SSH
+
+Start with `~/lastqso-go --notify` or press **N** to toggle notifications for this session. With alerts enabled, **T** sends a labeled test. Each new live transmission or late entry sends the callsign, mode, slot if available, destination and source to the terminal. These details may appear on your lock screen. History and retained gateway events do not trigger alerts.
+
+Desktop pop-ups require a terminal that supports OSC 777 notifications, such as [Warp](https://docs.warp.dev/terminal/more-features/notifications/) or WezTerm, and permission to display notifications. A five-second banner also appears inside the dashboard. Keep the SSH session open. The monitor does not install a background service.

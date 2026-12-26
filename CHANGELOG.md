@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added opt-in Go desktop alerts over SSH for new QSOs. Use `--notify`, **N** to toggle and **T** to test. Supported terminals include Warp on macOS.
+
 - Added a short animated LastQSO logo to classic, TUI and Go. All three support `--no-splash`.
 - Added Go startup tab and palette selection, plus [demo screenshots of all four tabs and six palettes](README.md#go-dashboard-tabs).
 
