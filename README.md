@@ -6,6 +6,18 @@ Inspired by [Ken Cormack’s pistar-lastqso](https://github.com/kencormack/pista
 
 Created with [OpenAI Codex](https://openai.com/codex/).
 
+## Classic and interactive modes
+
+Version 0.5 adds hotspot telemetry and six color presets to both modes. Press **C** to change colors without restarting the monitor.
+
+| Action | Classic | Interactive TUI |
+| --- | --- | --- |
+| Start monitoring | `~/lastqso` | `~/lastqso -T` |
+| Expand telemetry | `~/lastqso -i` | `~/lastqso -T -i` |
+| Preview a preset offline | `~/lastqso --demo --theme phosphor` | `~/lastqso --demo -T --theme ocean` |
+| Cycle presets | **C** | **C** |
+| Exit | **Ctrl+C** | **Q** |
+
 ## Install or update
 
 Use your normal hotspot account. You need Python 3.10 or newer and Git for these commands. You can also download the repository ZIP and run `sh install.sh` inside the extracted folder.
@@ -18,6 +30,27 @@ sh install.sh
 ```
 
 To update, run `git pull --ff-only` and then `sh install.sh` inside the repository. The installer backs up an existing `~/lastqso` before replacing it. It leaves history, system packages and radio settings alone. Live mode needs the Alpine package `mosquitto-clients`.
+
+## Color presets
+
+Press **C** in classic or interactive mode to cycle through Original, Phosphor, Amber, Ocean, Violet and Ice. The footer shows the current preset. Live sessions remember each view separately in `~/.lastqso/theme-classic` and `~/.lastqso/theme-tui`. Demo and replay leave preferences untouched.
+
+| `--theme` value | Appearance |
+| --- | --- |
+| `original` | Classic multicolor palette |
+| `phosphor` | Green on black |
+| `amber` | Warm gold and orange |
+| `ocean` | Cyan and deep blue |
+| `violet` | Purple and pink |
+| `ice` | Silver and cool blue |
+
+The `--theme` option overrides the saved preference for startup. Press **C** during a live session to save a new selection. Use a 256-color terminal for the new presets. Monochrome mode (`-m`) disables color switching. Exit classic with Ctrl-C or interactive mode with Q.
+
+## Hotspot telemetry
+
+Both classic and interactive views sample the local machine every five seconds, including during demo and replay. At 80×24 the compact panel shows CPU temperature, one-minute load, RAM usage, system uptime, Wi-Fi signal, RX/TX frequency, simplex or duplex operation, DMR color code, disk usage, CPU clock and configured display when available. Enabled modes come from MMDVM-Host.ini.
+
+Use `~/lastqso -i` or `~/lastqso -T -i` for the board model, Pi-Star and Alpine versions, five- and fifteen-minute loads, memory totals and configured RX/TX offsets. Taller windows expand automatically. Small windows prioritize contact details. The display setting describes configuration only. The panel reads local files without making network requests.
 
 ## Try the demo
 
@@ -38,7 +71,7 @@ Run on the hotspot as an ordinary user. Live mode requires mosquitto_sub and a b
 ~/lastqso --tui
 ```
 
-Press V to switch views, J/K to scroll or G to return to the latest contact. Use --home-grid with your Maidenhead locator for distance estimates. The monitor saves up to 100 contacts in ~/.lastqso/history.json. Keep this directory private.
+In the TUI, press V to switch views, J/K to scroll or G to return to the latest contact. Use --home-grid with your Maidenhead locator for distance estimates. The monitor saves up to 100 contacts in ~/.lastqso/history.json. Keep this directory private.
 
 The optional -F and -g lookups send callsigns to Callook. Polling with -p sends the configured DMR ID to BrandMeister. Database downloads use RadioID and Country Files. Replay accepts MQTT JSON lines, not legacy text logs. Fonts are built in.
 

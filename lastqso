@@ -1,10 +1,32 @@
 #!/usr/bin/env python3
-"""Pi-Star LastQSO 0.4 — read-only Pi-Star MQTT monitor."""
+"""Pi-Star LastQSO 0.5 — read-only Pi-Star MQTT monitor."""
 import argparse, csv, json, math, os, queue, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
 MODES = {'DMR': 92, 'D-Star': 96, 'NXDN': 93, 'P25': 95}
 BASE = Path.home()/'.lastqso'
+# Text, accent, highlight, secondary, header, alternating row (ANSI 256).
+THEMES = {
+    'original': None,
+    'phosphor': (120, 46, 194, 83, 22, 233),
+    'amber': (222, 214, 230, 179, 94, 233),
+    'ocean': (159, 45, 231, 111, 24, 17),
+    'violet': (225, 213, 231, 147, 54, 233),
+    'ice': (252, 117, 231, 153, 238, 235),
+}
+
+def themed(bg, color, palette):
+    text,accent,high,secondary,header,stripe=palette
+    if bg==46:
+        return f'48;5;{accent};38;5;16'
+    if bg=='48;5;24':
+        return f'48;5;{header};38;5;231'
+    back={0:16,'48;5;234':16,'48;5;235':stripe,'48;5;236':header,'48;5;23':header}.get(bg,16)
+    ink={92:accent,96:accent,93:high,97:high,95:secondary,94:secondary,36:secondary,31:secondary}.get(int(str(color).split(';')[-1]),text)
+    if back==header:
+        ink=231
+    return f'48;5;{back};38;5;{ink}'
+
 FONT = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/- ', [
 '0e11111f111111','1e11111e11111e','0f10101010100f','1e11111111111e',
 '1f10101e10101f','1f10101e101010','0f10101311110f','1111111f111111',
@@ -35,17 +57,18 @@ def options():
         ('-12','12hr','12-hour clock'),('-c','csv','refresh RadioID user.csv'),
         ('-d','dat','refresh country-files.com cty.dat'),('-D','DXCC','show country from local cty.dat (use -d once)'),
         ('-e','errors','hide MQTT diagnostic messages'),('-F','FCC','query Callook for US license class'),
-        ('-i','info','show monitor runtime and load'),('-l','logo','hide station branding (no startup animation)'),
+        ('-i','info','expand hotspot telemetry'),('-l','logo','hide station branding (no startup animation)'),
         ('-m','mono','disable colors'),('-n','nobig','hide large lettering'),
         ('-p','poll','poll BrandMeister for configured DMR ID every minute'),
         ('-w','wrap','clip oversized banners instead of splitting them'),
         ('-T','tui','interactive dashboard')]:
         p.add_argument(short,'--'+name,action='store_true',help=helptext)
+    p.add_argument('--theme',choices=THEMES,help='start with a color preset')
     p.add_argument('-f','--font',type=int,choices=range(1,6),help='compact, standard, wide, shaded, square')
     p.add_argument('-g','--grid',nargs='?',const=True,metavar='LOCATOR',help='query Callook for US grid, or set home locator')
     p.add_argument('--home-grid',default='')
     p.add_argument('-t','--top',nargs='?',type=int,const=5,metavar='ROWS',help='system panel and recent contacts')
-    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.4')
+    p.add_argument('-v','--version',action='version',version='Pi-Star LastQSO 0.5')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--demo',action='store_true')
     group.add_argument('-r','--replay',type=Path,help='replay MQTT JSON lines without writing history')
@@ -155,14 +178,87 @@ def lookup(mode, ident):
         pass
     return ''
 
+def read_local(path):
+    try:
+        return Path(path).read_text(errors='replace')
+    except OSError:
+        return ''
+
+def telemetry():
+    system,radio,storage,board,extra=[],[],[],[],[]
+    def number(path):
+        s=read_local(path).strip()
+        return int(s) if s.isdigit() and s.isascii() else None
+    temp=number('/sys/class/thermal/thermal_zone0/temp')
+    if temp is not None:
+        system.append(f'CPU {temp*.0018+32:.1f} F')
+    load=read_local('/proc/loadavg').split()
+    if len(load)>=3:
+        system.append('Load '+load[0])
+        extra.append('5/15m '+' / '.join(load[1:3]))
+    mem=dict(re.findall(r'^(MemTotal|MemAvailable):\s+(\d+)',read_local('/proc/meminfo'),re.M))
+    if len(mem)==2 and int(mem['MemTotal']):
+        total=int(mem['MemTotal'])
+        used=total-int(mem['MemAvailable'])
+        system.append(f'RAM {100*used/total:.0f}%')
+        extra.append(f'{used//1024}/{total//1024} MiB RAM')
+    up=read_local('/proc/uptime').partition('.')[0]
+    if up.isdigit():
+        mins=int(up)//60
+        system.append(f'Up {mins//1440}d {mins//60%24:02}h{mins%60:02}m')
+    wifi=re.search(r'^\s*wlan0:\s+\S+\s+\S+\s+(-\d+)',read_local('/proc/net/wireless'),re.M)
+    if wifi:
+        system.append('Wi-Fi '+wifi[1]+' dBm')
+    for path,name in [('/','Root'),('/data','Data')]:
+        try:
+            disk=shutil.disk_usage(path)
+            if disk.total:
+                storage.append(f'{name} {100*disk.used/disk.total:.1f}%')
+        except OSError:
+            pass
+    freq=number('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq')
+    if freq:
+        storage.append(f'CPU {freq//1000} MHz')
+    model=clean(read_local('/proc/device-tree/model'))
+    if model:
+        board.append(model)
+    version=re.search(r'^Version: ([\d.]+)',read_local('/etc/pistar-os-release'),re.M)
+    if version:
+        board.append('Pi-Star '+version[1])
+    alpine=clean(read_local('/etc/alpine-release'))
+    if alpine:
+        board.append('Alpine '+alpine)
+    cfg=read_local('/etc/mmdvmhost/MMDVM-Host.ini')
+    settings=dict(re.findall(r'^(RXFrequency|TXFrequency|Duplex|ColorCode|RXOffset|TXOffset)=(-?\d+)',cfg,re.M))
+    rx,tx=settings.get('RXFrequency'),settings.get('TXFrequency')
+    for title,value in [('RX/TX' if rx==tx else 'RX',rx),('TX',tx if rx!=tx else None)]:
+        if value:
+            radio.append(f'{title} {int(value)/1e6:.6f}'.rstrip('0').rstrip('.')+' MHz')
+    if settings.get('Duplex') in ('0','1'):
+        radio.append('Duplex' if settings['Duplex']=='1' else 'Simplex')
+    if 'ColorCode' in settings:
+        radio.append('DMR CC '+settings['ColorCode'])
+    if 'RXOffset' in settings and 'TXOffset' in settings:
+        extra.append('RX/TX offset '+settings['RXOffset']+'/'+settings['TXOffset']+' Hz')
+    modes=[]
+    for section,body in re.findall(r'^\[([^\]]+)\]([^\[]*)',cfg,re.M):
+        if section in ('DMR','D-Star','System Fusion','P25','NXDN','FM','POCSAG') and re.search(r'^Enable=1$',body,re.M):
+            modes.append(section)
+    display=re.search(r'^Display=(Nextion|OLED)$',read_local('/etc/mmdvmhost/MMDVM-Display.ini'),re.M)
+    if display:
+        storage.append(display[1]+' configured')
+    return [system,radio,storage,board,extra], ' '.join(modes)
+
 class Monitor:
     def __init__(self, path=None, grid=''):
         self.active, self.history, self.path, self.grid = {}, [], path, grid
         self.activity = self.tui = False
+        self.theme='original'
+        self.can_cycle=False
         self.offset = 0
         self.args = options().parse_args([])
         self.jobs,self.extra,self.groups_text = queue.Queue(),{},''
-        self.started=time.monotonic()
+        self.next_sample=0
         self.people = {}
         self.groups = {}
         if path:
@@ -232,6 +328,19 @@ class Monitor:
                     mode=mode,slot=slot,call=call,target=target,source=clean(d.get('source')).upper(),
                     details='  /  '.join(filter(None,(name,place,grid,distance))),BER='-',RSSI='-')
 
+    def cycle(self):
+        names=list(THEMES)
+        self.theme=names[(names.index(self.theme)+1)%len(names)]
+        if self.args.demo or self.args.replay:
+            return
+        try:
+            BASE.mkdir(exist_ok=True)
+            tmp=self.theme_file.with_suffix(f'.{os.getpid()}.tmp')
+            tmp.write_text(self.theme+'\n')
+            tmp.replace(self.theme_file)
+        except OSError:
+            pass  # Still allow session-only switching on read-only filesystems.
+
     def draw(self,status):
         cols,h = shutil.get_terminal_size()
         w = max(1,cols-1)
@@ -245,6 +354,8 @@ class Monitor:
         now=clock(time.strftime('%H:%M:%S'))
         def stamp(x):
             return clock(x['stamp'][11:])
+        palette=THEMES[self.theme]
+        hint='  C '+self.theme.title() if self.can_cycle else ''
         lines = []
         def line(*parts,bg=0):
             if a.mono:
@@ -254,7 +365,8 @@ class Monitor:
             out = ''
             for color,s in parts:
                 s = str(s)[:left]
-                out += f'\033[0;{bg};{color}m'+s
+                style=themed(bg,color,palette) if palette else f'{bg};{color}'
+                out += f'\033[0;{style}m'+s
                 left -= len(s)
             lines.append(out+' '*left+'\033[0m')
         def stripbar(a,b,bg):
@@ -328,17 +440,34 @@ class Monitor:
             if r and h>=3:
                 line((color,mode+'  '+duration(r)+'s'))
             if h>=2:
-                line((96,'Q quit' if self.tui else 'Ctrl-C exits'))
+                line((96,('Q quit' if self.tui else 'Ctrl-C exits')+hint))
         else:
-            if h>=12 and (a.info or a.top is not None):
-                line((96,f' Up {int(time.monotonic()-self.started)}s   Load {os.getloadavg()[0]:.2f}   {os.uname().machine}   {getattr(self,"radio","")}'))
+            if time.monotonic()>=self.next_sample:
+                self.panel,self.enabled=telemetry()
+                self.next_sample=time.monotonic()+5
+            expanded=a.info or a.top is not None
+            budget=min(5 if expanded or h>=30 else 3, max(0,(h-12)//3))
+            if h>=24 and expanded:
+                budget=5
+            for fields in self.panel:
+                if not budget:
+                    break
+                parts=[]
+                for field in fields:
+                    if len('  '.join(parts+[field]))<w:
+                        parts.append(field)
+                if parts:
+                    line((96,' '+'  '.join(parts)),bg='48;5;235' if self.tui else 0)
+                    budget-=1
             if h>=13 and self.groups_text:
                 line((96,self.groups_text))
             if not self.tui and w>=68 and h>=12:
-                line((36,'LASTQSO: '),(97,'*0.4*   ' if a.logo else '*0.4*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
-                line((36,'Modes: '),(97,'DMR   D-Star   NXDN   P25     '),(36,'Local: '),(97,now))
+                line((36,'LASTQSO: '),(97,'*0.5*   ' if a.logo else '*0.5*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
+                line((36,'Modes: '),(97,(self.enabled or 'unknown')+'   '),(36,'Local: '),(97,now))
             else:
                 right=self.grid+'    '+now
+                if self.enabled and len(label+right+self.enabled)+7<=w:
+                    right=self.enabled+'    '+right
                 if len(label)+len(right)+3>w:
                     label,right='LAST QSO',now
                 stripbar(label,right,'48;5;24' if self.tui else 0)
@@ -394,7 +523,7 @@ class Monitor:
                 if art and len(lines)+len(body)+1<h:
                     line((36,'='*w))
                 lines.extend(body)
-                line((36,' Ctrl-C exits'))
+                line((36,' Ctrl-C exits'),(93,hint))
             else:
                 lines.extend(body[:1]+art+body[1:])
                 if room>=3 and (a.top!=0 or self.activity):
@@ -408,6 +537,10 @@ class Monitor:
                 while len(lines)<h-1:
                     line((97,''),bg='48;5;234')
                 keys=' Q quit   V view   J/K scroll   G top' if w>=38 else ' Q quit  V view  J/K  G'
+                if hint:
+                    if len(keys+hint)>w:
+                        keys=' Q quit  V view' if w>=27 else ' Q quit'
+                    keys+=hint
                 line(('1;96',keys),(97,'    '+status if len(keys+status)+4<=w else ''),bg='48;5;24')
         print('\033[H'+'\r\n'.join(s+'\033[K' for s in lines[:h])+'\033[J',end='',flush=True)
 
@@ -475,14 +608,18 @@ def main():
             q.put(None)
         threading.Thread(target=read,daemon=True).start()
     m.tui = args.tui
+    m.theme_file=BASE/('theme-tui' if m.tui else 'theme-classic')
+    choice=args.theme or read_local(m.theme_file).strip()
+    m.theme=choice if choice in THEMES else 'original'
+    m.can_cycle=not args.mono and sys.stdin.isatty() and sys.stdout.isatty()
     m.args,m.prefixes=args,prefixes
     threading.Thread(target=enrich,args=(m,),daemon=True).start()
     config=Path('/etc/mmdvmhost/MMDVM-Host.ini')
     settings={}
-    if (args.poll or args.top is not None or args.info) and config.exists():
-        for key,value in re.findall(r'^(Id|RXFrequency|TXFrequency)=(\d+)',config.read_text(),re.M):
-            settings.setdefault(key,value)
-        m.radio='  '.join(f'{k[:2]} {int(v)/1e6:g} MHz' for k,v in settings.items() if k!='Id')
+    if args.poll:
+        ident=re.search(r'^Id=(\d+)',read_local(config),re.M)
+        if ident:
+            settings['Id']=ident[1]
     if args.poll:
         ident=settings.get('Id')
         if ident:
@@ -494,7 +631,7 @@ def main():
     previous,last = -1,0
     last_size = None
     saved = None
-    if m.tui:
+    if m.tui or m.can_cycle:
         import termios, tty, select
         saved = termios.tcgetattr(0)
     print('\033[?1049h\033[?25l',end='')
@@ -502,15 +639,20 @@ def main():
         if saved:
             tty.setcbreak(0)
         while True:
-            if m.tui and select.select([0],[],[],0)[0]:
+            if saved and select.select([0],[],[],0)[0]:
                 keys = os.read(0,64)
                 if not keys:
                     break
-                keys = keys.replace(b'\x1b[A',b'k').replace(b'\x1b[B',b'j').lower()
-                if b'q' in keys:
+                keys = keys.replace(b'\x1b[A',b'k').replace(b'\x1b[B',b'j')
+                keys = re.sub(rb'\x1b(?:\[[0-9;?]*|O)[A-Za-z~]',b'',keys).lower()
+                if m.tui and b'q' in keys:
                     break
                 for keypress in keys.decode('ascii','ignore'):
-                    if keypress == 'v':
+                    if keypress == 'c' and m.can_cycle:
+                        m.cycle()
+                    elif not m.tui:
+                        continue
+                    elif keypress == 'v':
                         m.activity = not m.activity
                     elif keypress == 'g':
                         m.offset = 0
