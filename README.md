@@ -12,6 +12,23 @@ Created with [OpenAI Codex](https://openai.com/codex/).
 
 Python classic, Python TUI and Go reveal the LastQSO logo from left to right in under a second. Press a key to dismiss it or add `--no-splash` to skip it. The key still performs its usual action. Python replay skips the animation automatically.
 
+### Reading the talkgroup colors
+
+Look for the **green background and `>` marker** to find the destination currently on air. In these demo screenshots, `>91` means DMR talkgroup 91 is active. If another mode lists the same number, it stays white. Gray text identifies the subscription type.
+
+| Badge | Color | What follows |
+| --- | --- | --- |
+| P25 | Cyan | Static talkgroups |
+| NXDN | Pink | Static talkgroups |
+| D-Star | Gold | Startup reflector |
+| DMR BM | Blue | BrandMeister static, dynamic and auto-static groups |
+
+[Enable BrandMeister lookups with `-p`](#talkgroups-and-reflectors). Compare the three layouts below. All screenshots use demo contacts and simulated telemetry.
+
+| Classic | Interactive TUI | Go Radio |
+| :---: | :---: | :---: |
+| [![Classic with DMR TG 91 highlighted](docs/screenshots/original-classic.png)](docs/screenshots/original-classic.png) | [![TUI with DMR TG 91 highlighted](docs/screenshots/original-tui.png)](docs/screenshots/original-tui.png) | [![Go Radio with DMR TG 91 highlighted](docs/screenshots/go/signal.png)](docs/screenshots/go/signal.png) |
+
 ## Experimental Go dashboard
 
 The [Go preview](go/README.md) adds a tabbed dashboard for live radio activity, recent contacts, gateway events and system health. It runs as `~/lastqso-go` alongside the Python monitor. The main installer still installs only Python LastQSO.
@@ -132,6 +149,12 @@ Classic puts recent contacts above the callsign. The interactive TUI puts the ac
 | **Ocean**<br>[![LastQSO classic view in Ocean](docs/screenshots/ocean-classic.png)](docs/screenshots/ocean-classic.png) | **Ocean**<br>[![LastQSO interactive TUI in Ocean](docs/screenshots/ocean-tui.png)](docs/screenshots/ocean-tui.png) |
 | **Violet**<br>[![LastQSO classic view in Violet](docs/screenshots/violet-classic.png)](docs/screenshots/violet-classic.png) | **Violet**<br>[![LastQSO interactive TUI in Violet](docs/screenshots/violet-tui.png)](docs/screenshots/violet-tui.png) |
 | **Ice**<br>[![LastQSO classic view in Ice](docs/screenshots/ice-classic.png)](docs/screenshots/ice-classic.png) | **Ice**<br>[![LastQSO interactive TUI in Ice](docs/screenshots/ice-tui.png)](docs/screenshots/ice-tui.png) |
+
+## Talkgroups and reflectors
+
+Classic, TUI and Go show P25 and NXDN static groups and the enabled D-Star startup reflector when configured. These local settings refresh every five seconds. They describe configuration, not a live connection. Go also shows retained events separately on **3 Links**.
+
+Add `-p` to any live view (`~/lastqso -p`, `~/lastqso -T -p` or `~/lastqso-go -p`) to poll BrandMeister once a minute. The monitor uses the first enabled BM network’s hotspot ID, including its suffix, before falling back to the gateway or host ID. Static, dynamic and auto-static groups are labeled separately. A group may appear in more than one category. Scheduled subscriptions are not shown. Enlarge the terminal for longer lists.
 
 ## Hotspot telemetry
 

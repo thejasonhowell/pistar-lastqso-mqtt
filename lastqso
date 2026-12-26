@@ -177,17 +177,119 @@ def enrich(m):
             data.append('Lookup unavailable')
         m.extra[call]=' / '.join(filter(None,data))
 
-def poll_groups(m,ident):
+def sections(text):
+    out={}
+    section={}
+    for line in text.splitlines():
+        line=line.partition('#')[0].strip()
+        if line.startswith('[') and line.endswith(']'):
+            section=out[line[1:-1]]={}
+        elif '=' in line:
+            key,value=line.split('=',1)
+            section[key.strip()]=value.strip()
+    return out
+
+def group_display(local,bm,active,width,mono=False):
+    badges={'P25':51,'NXDN':213,'D-Star':220,'DMR':39}
+    live=set()
+    for r in active:
+        dest=r['target']
+        if dest.startswith('TG '):
+            live.add((r['mode'],dest[3:].split(' ')[0]))
+        elif r['mode']=='D-Star':
+            live.add(('D-Star',dest))
+    def paint(value,code):
+        return value if mono else f'\033[{code}m{value}\033[0m'
+    rows=[]
+    for source in (local,bm):
+        line=''
+        used=0
+        for section in source.split('   '):
+            if not section:
+                continue
+            mode,_,rest=section.partition(' ')
+            label='DMR BM' if mode=='DMR' else mode
+            if mode=='DMR':
+                rest=rest.removeprefix('BM ')
+            words=rest.split()
+            tokens=[('network',label)]
+            if mode=='D-Star' and words:
+                tokens.extend([('type',words[0]),('id',' '.join(words[1:]))])
+            else:
+                for word in words:
+                    for v in word.split(','):
+                        tokens.append(('id' if v.isdigit() else 'type',v))
+            for role,v in tokens:
+                gap=2 if role=='network' and used else 1
+                if role=='network':
+                    code=f'1;38;5;16;48;5;{badges.get(mode,51)}'
+                elif role=='type':
+                    code='38;5;250'
+                elif (mode,v) in live:
+                    code='1;38;5;16;48;5;46'
+                    v='>'+v
+                else:
+                    code='1;38;5;231'
+                if used and used+gap+len(v)>width:
+                    rows.append(line)
+                    line='';used=0;gap=1
+                v=v[:width-gap]
+                line+=' '*gap+paint(v,code)
+                used+=gap+len(v)
+        if line:
+            rows.append(line)
+    return rows
+
+def local_groups():
+    host=sections(read_local('/etc/mmdvmhost/MMDVM-Host.ini'))
+    rows=[]
+    for mode in ('P25','NXDN'):
+        if host.get(mode,{}).get('Enable')!='1':
+            continue
+        cfg=sections(read_local(f'/etc/{mode.lower()}clients/{mode}Gateway.ini'))
+        ids=[v.strip() for v in cfg.get('Network',{}).get('Static','').split(',') if re.fullmatch('[0-9]{1,10}',v.strip())]
+        if ids:
+            rows.append(mode+' static '+','.join(ids))
+    if host.get('D-Star',{}).get('Enable')=='1':
+        for name,s in sections(read_local('/etc/dstarclients/DStarGateway.ini')).items():
+            if (name.startswith('Repeater ') and s.get('Enabled')=='1'
+                    and s.get('ReflectorAtStartup')=='1' and s.get('Reflector')):
+                rows.append('D-Star startup '+clean(s['Reflector']))
+    if host.get('DMR',{}).get('Enable')=='1':
+        cfg=sections(read_local('/etc/dmrclients/DMRGateway.ini'))
+        for i in range(1,100):
+            s=cfg.get('DMR Network '+str(i),{})
+            if s.get('Enabled')=='1' and s.get('Name','').startswith('BM_'):
+                for entry in (s,cfg.get('General',{}),host.get('General',{})):
+                    ident=entry.get('Id','')
+                    if re.fullmatch('[0-9]{1,10}',ident) and ident!='0':
+                        return '   '.join(rows),ident
+    return '   '.join(rows),''
+
+def profile_text(data):
+    parts=[]
+    for key,label in [('staticSubscriptions','static'),('dynamicSubscriptions','dynamic'),('autoStatic','autoStatic')]:
+        entries=([data[key]] if data.get(key) else []) if key=='autoStatic' else data[key] or []
+        ids=[str(x['talkgroup']) for x in entries]
+        if any(not re.fullmatch('[0-9]{1,10}',v) for v in ids):
+            raise ValueError('Invalid group')
+        if ids:
+            parts.append(label+' '+' '.join(ids))
+    return 'DMR BM '+('  '.join(parts) or 'no static or dynamic groups')
+
+def poll_groups(m):
     import urllib.request
     while True:
-        try:
-            with urllib.request.urlopen('https://api.brandmeister.network/v2/device/'+ident+'/profile',timeout=6) as f:
-                data=json.load(f)
-            m.groups_text='BM '+ident+'  '+(' '.join(clean(x['talkgroup'])+suffix for key,suffix in
-                [('staticSubscriptions',''),('dynamicSubscriptions','*')] for x in data[key] or []) or 'no groups')
-        except (OSError,ValueError,KeyError,TypeError):
-            m.groups_text='BM profile unavailable'
+        ident=m.bm_id
+        if ident:
+            try:
+                with urllib.request.urlopen('https://api.brandmeister.network/v2/device/'+ident+'/profile',timeout=10) as f:
+                    text=profile_text(json.load(f))
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                text='DMR BM unavailable'
+            m.bm_result=(ident,text)
         time.sleep(60)
+
 def point(grid):
     g = grid.upper()
     if not re.fullmatch('[A-R]{2}[0-9]{2}([A-X]{2})?', g):
@@ -296,6 +398,8 @@ class Monitor:
         self.offset = 0
         self.args = options().parse_args([])
         self.jobs,self.extra,self.groups_text = queue.Queue(),{},''
+        self.bm_id=''
+        self.bm_result=('','')
         self.next_sample=0
         self.started=time.monotonic()
         self.counts=dict.fromkeys(MODES,0)
@@ -560,6 +664,10 @@ class Monitor:
         else:
             if time.monotonic()>=self.next_sample:
                 self.panel,self.enabled=telemetry()
+                if a.demo:
+                    self.groups_text='P25 static 10200   NXDN static 65000   D-Star startup REF030 C'
+                elif not a.replay:
+                    self.groups_text,self.bm_id=local_groups()
                 self.next_sample=time.monotonic()+5
             expanded=a.info or a.top is not None
             budget=min(5 if expanded or h>=30 else 3, max(0,(h-12)//3))
@@ -579,8 +687,19 @@ class Monitor:
                 elapsed=int(time.monotonic()-self.started)
                 counts='  '.join(f'{k} {v}' for k,v in self.counts.items())
                 line((93,f' Session {elapsed//3600}:{elapsed//60%60:02}:{elapsed%60:02}  '),(96,counts),(93,f'  <2s {self.short_calls}'))
-            if h>=13 and self.groups_text:
-                line((96,self.groups_text))
+            if h>=17:
+                bm=''
+                if a.demo:
+                    bm='DMR BM static 91 93  dynamic 3100'
+                elif self.bm_id:
+                    ident,result=self.bm_result
+                    bm=(result if ident==self.bm_id else 'DMR BM loading') if a.poll else 'DMR BM use -p'
+                group_lines=group_display(self.groups_text,bm,active,w-4,a.mono)
+                limit=max(1,h-len(lines)-12)
+                for j,part in enumerate(group_lines[:limit]):
+                    if j==limit-1 and len(group_lines)>limit:
+                        part+=' ...'
+                    lines.append(part)
             if not self.tui and w>=68 and h>=12:
                 line((36,'LASTQSO: '),(97,'*0.6*   ' if a.logo else '*0.6*   Pi-Star   '),(36,'Grid: '),(97,self.grid+'   '),(96,status))
                 line((36,'Modes: '),(97,(self.enabled or 'unknown')+'   '),(36,'Local: '),(97,now))
@@ -630,7 +749,7 @@ class Monitor:
             del lines[start:]
             room=h-start-len(body)-1
             if r and not (self.tui and self.activity):
-                large(room-(0 if a.font or a.figlet else 4 if self.tui else 3))
+                large(room if a.font or a.figlet else max(min(room,7),room-(4 if self.tui else 3)))
             art=lines[start:]
             del lines[start:]
             room-=len(art)
@@ -668,7 +787,7 @@ class Monitor:
 def demo(q):
     for i,mode in enumerate(list(MODES)*1000):
         d = dict(action='start',source='rf',src_info=['K9ABC','W9XYZ','N0TEST','K0QSO'][i%4],
-                 group='yes',dst_id=31171,slot=2,reflector='REF030 C')
+                 group='yes',dst_id={'DMR':91,'NXDN':65000,'P25':10200}.get(mode,0),slot=2,reflector='REF030 C')
         q.put(json.dumps({mode:d}))
         for n in range(4):
             q.put(json.dumps({k:dict(mode=mode,slot=2,value=v) for k,v in [('BER',0.2),('RSSI',77+n)]}))
@@ -745,7 +864,7 @@ def main():
     elif args.demo:
         m = Monitor(grid=home)
         m.people['K9ABC'] = ('Demo operator','Chicago, IL','EN61ev')
-        m.groups['DMR','31171']='Demo link'
+        m.groups['DMR','91']='Demo link'
         threading.Thread(target=demo,args=(q,),daemon=True).start()
     else:
         if not shutil.which('mosquitto_sub'):
@@ -766,18 +885,9 @@ def main():
     m.can_cycle=not args.mono and sys.stdin.isatty() and sys.stdout.isatty()
     m.args,m.prefixes=args,prefixes
     threading.Thread(target=enrich,args=(m,),daemon=True).start()
-    config=Path('/etc/mmdvmhost/MMDVM-Host.ini')
-    settings={}
-    if args.poll:
-        ident=re.search(r'^Id=(\d+)',read_local(config),re.M)
-        if ident:
-            settings['Id']=ident[1]
-    if args.poll:
-        ident=settings.get('Id')
-        if ident:
-            threading.Thread(target=poll_groups,args=(m,ident),daemon=True).start()
-        else:
-            m.groups_text='BM: missing DMR ID'
+    if args.poll and not (args.demo or args.replay):
+        m.groups_text,m.bm_id=local_groups()
+        threading.Thread(target=poll_groups,args=(m,),daemon=True).start()
 
     count = 0
     previous,last = -1,0

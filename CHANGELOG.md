@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added color-coded P25, NXDN, D-Star and DMR BM labels across classic, TUI and Go. A green background and `>` mark an on-air destination only in the matching mode.
+- Show local P25 and NXDN static groups and the configured D-Star startup reflector. Optional `-p` polling uses the enabled BrandMeister network’s hotspot ID, including its suffix, and distinguishes static, dynamic and auto-static groups.
+- Refreshed the [three-view comparison](README.md#reading-the-talkgroup-colors), font examples and palette galleries with synthetic data.
+
 - Added opt-in Go desktop alerts over SSH for new QSOs. Use `--notify`, **N** to toggle and **T** to test. Supported terminals include Warp on macOS.
 
 - Added a short animated LastQSO logo to classic, TUI and Go. All three support `--no-splash`.

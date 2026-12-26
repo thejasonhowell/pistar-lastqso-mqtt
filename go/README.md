@@ -37,3 +37,9 @@ This preview has no persistent preferences, classic mode or FIGlet integration. 
 Start with `~/lastqso-go --notify` or press **N** to toggle notifications for this session. With alerts enabled, **T** sends a labeled test. Each new live transmission or late entry sends the callsign, mode, slot if available, destination and source to the terminal. These details may appear on your lock screen. History and retained gateway events do not trigger alerts.
 
 Desktop pop-ups require a terminal that supports OSC 777 notifications, such as [Warp](https://docs.warp.dev/terminal/more-features/notifications/) or WezTerm, and permission to display notifications. A five-second banner also appears inside the dashboard. Keep the SSH session open. The monitor does not install a background service.
+
+## Talkgroups
+
+Radio and Links show static P25 and NXDN groups and the D-Star startup reflector. Add `-p` to query the BrandMeister profile with the configured hotspot ID every minute. [Data sources and limits](../README.md#talkgroups-and-reflectors).
+
+[Talkgroup color guide](../README.md#reading-the-talkgroup-colors) · A green `>` highlights an on-air destination on Radio and Links. A retained gateway event alone does not trigger the highlight.

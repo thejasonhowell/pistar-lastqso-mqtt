@@ -13,6 +13,9 @@ import (
 )
 
 type model struct {
+	groups                          []string
+	bmID, bm                        string
+	poll                            bool
 	notify                          bool
 	alert                           string
 	until                           time.Time
@@ -40,6 +43,9 @@ func (m model) wait() tea.Msg {
 }
 func (m model) Init() tea.Cmd {
 	cmds := []tea.Cmd{pulse()}
+	if m.poll && m.bmID != "" {
+		cmds = append(cmds, query(m.bmID))
+	}
 	if !m.demo {
 		cmds = append(cmds, m.wait)
 	}
@@ -68,6 +74,10 @@ func (m *model) simulate() {
 }
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
+	case reply:
+		if v.id == m.bmID {
+			m.bm = string(v.result)
+		}
 	case frame:
 		if m.intro > 0 {
 			m.intro++
@@ -93,6 +103,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		clear(m.active)
 	case tick:
 		m.ticks++
+		oldID := m.bmID
 		if m.demo {
 			r := m.active["DMR2"]
 			level := float64(-72 - m.ticks%8)
@@ -105,6 +116,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.ticks%5 == 0 && !m.demo {
 			m.health = sample()
+			m.groups, m.bmID = localGroups(read)
 		}
 		if m.ticks%5 == 0 {
 			var load float64
@@ -113,6 +125,12 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a = append(a, []rune("▁▂▃▄▅▆▇█")[max(0, min(7, int(load*2)))])
 				m.trend = string(a[max(0, len(a)-28):])
 			}
+		}
+		if m.bmID != oldID {
+			m.bm = ""
+		}
+		if m.poll && m.bmID != "" && (m.ticks%60 == 0 || m.bmID != oldID) {
+			return m, tea.Batch(pulse(), query(m.bmID))
 		}
 		return m, pulse()
 	case tea.KeyPressMsg:
@@ -200,6 +218,21 @@ func (m model) View() tea.View {
 	rule()
 	field := func(k, s string) { add(dim.Render(fmt.Sprintf(" %-12s", k)) + a.Render(s)) }
 	z := m.health
+	groupRows := func() {
+
+		bm := m.bm
+		if !m.demo && m.bmID == "" {
+			bm = ""
+		} else if bm == "" {
+			bm = "DMR BM use -p"
+			if m.poll {
+				bm = "DMR BM loading"
+			}
+		}
+		for _, line := range m.groupDisplay(bm, w-1) {
+			add(line)
+		}
+	}
 	if m.help {
 		for _, s := range []string{"KEYBOARD", "Tab / arrows    Change page", "1–4             Jump to page", "J / K           Scroll contacts", "G               Newest contact", "C               Change palette", "? / Esc         Close help", "N               Toggle alerts", "T               Test enabled alerts", "Q               Exit"} {
 			add(a.Render(s))
@@ -241,6 +274,9 @@ func (m model) View() tea.View {
 					}
 					add(stats)
 				}
+				if h >= 17 {
+					groupRows()
+				}
 				if h >= 14 {
 					rule()
 					add(a.Render(" CPU " + z.temp + "   RAM " + z.ram + "   Wi-Fi " + z.wifi))
@@ -258,6 +294,8 @@ func (m model) View() tea.View {
 				add(" " + r.Timestamp.Local().Format("15:04:05") + "  " + b.Render(fmt.Sprintf("%-11.11s ", r.Callsign)) + fmt.Sprintf("%-7s ", r.Mode) + r.Target)
 			}
 		case 2:
+			groupRows()
+			rule()
 			add(a.Render(" GATEWAY EVENTS"))
 			add(dim.Render(" Retained events may be stale."))
 			for _, n := range gateways {
@@ -297,6 +335,7 @@ func (m model) View() tea.View {
 	return view(strings.Join(lines, "\n"))
 }
 func main() {
+	poll := flag.Bool("p", false, "query BrandMeister device profile every minute")
 	notify := flag.Bool("notify", false, "enable desktop QSO alerts via OSC 777")
 	demo := flag.Bool("demo", false, "sample data only")
 	skip := flag.Bool("no-splash", false, "skip startup animation")
@@ -328,10 +367,14 @@ func main() {
 	if *demo {
 		m.status = "DEMO"
 		m.simulate()
+		m.groups = []string{"P25 static 10200", "NXDN static 65000", "D-Star startup REF030 C"}
+		m.bm = "DMR BM static 91 93  dynamic 3100"
 	} else {
 		m.status = "WAITING"
 		m.health = sample()
+		m.groups, m.bmID = localGroups(read)
 		m.rows = history()
+		m.poll = *poll
 		go subscribe(ctx, m.ch)
 	}
 	if _, e := tea.NewProgram(m).Run(); e != nil {
