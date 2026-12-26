@@ -46,6 +46,19 @@ Press **C** in classic or interactive mode to cycle through Original, Phosphor, 
 
 The `--theme` option overrides the saved preference for startup. Press **C** during a live session to save a new selection. Use a 256-color terminal for the new presets. Monochrome mode (`-m`) disables color switching. Exit classic with Ctrl-C or interactive mode with Q.
 
+### Compare the six presets
+
+Classic puts recent contacts above the callsign. The interactive TUI puts the active contact first and the scrollable history below it. These terminal screenshots use sample contacts and simulated hotspot readings. Select an image to view it at full size.
+
+| Classic | Interactive TUI |
+| :---: | :---: |
+| **Original**<br>[![LastQSO classic view in Original](docs/screenshots/original-classic.png)](docs/screenshots/original-classic.png) | **Original**<br>[![LastQSO interactive TUI in Original](docs/screenshots/original-tui.png)](docs/screenshots/original-tui.png) |
+| **Phosphor**<br>[![LastQSO classic view in Phosphor](docs/screenshots/phosphor-classic.png)](docs/screenshots/phosphor-classic.png) | **Phosphor**<br>[![LastQSO interactive TUI in Phosphor](docs/screenshots/phosphor-tui.png)](docs/screenshots/phosphor-tui.png) |
+| **Amber**<br>[![LastQSO classic view in Amber](docs/screenshots/amber-classic.png)](docs/screenshots/amber-classic.png) | **Amber**<br>[![LastQSO interactive TUI in Amber](docs/screenshots/amber-tui.png)](docs/screenshots/amber-tui.png) |
+| **Ocean**<br>[![LastQSO classic view in Ocean](docs/screenshots/ocean-classic.png)](docs/screenshots/ocean-classic.png) | **Ocean**<br>[![LastQSO interactive TUI in Ocean](docs/screenshots/ocean-tui.png)](docs/screenshots/ocean-tui.png) |
+| **Violet**<br>[![LastQSO classic view in Violet](docs/screenshots/violet-classic.png)](docs/screenshots/violet-classic.png) | **Violet**<br>[![LastQSO interactive TUI in Violet](docs/screenshots/violet-tui.png)](docs/screenshots/violet-tui.png) |
+| **Ice**<br>[![LastQSO classic view in Ice](docs/screenshots/ice-classic.png)](docs/screenshots/ice-classic.png) | **Ice**<br>[![LastQSO interactive TUI in Ice](docs/screenshots/ice-tui.png)](docs/screenshots/ice-tui.png) |
+
 ## Hotspot telemetry
 
 Both classic and interactive views sample the local machine every five seconds, including during demo and replay. At 80×24 the compact panel shows CPU temperature, one-minute load, RAM usage, system uptime, Wi-Fi signal, RX/TX frequency, simplex or duplex operation, DMR color code, disk usage, CPU clock and configured display when available. Enabled modes come from MMDVM-Host.ini.
