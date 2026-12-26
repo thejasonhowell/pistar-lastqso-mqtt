@@ -8,6 +8,16 @@ Created with [OpenAI Codex](https://openai.com/codex/).
 
 **[Version 0.6](CHANGELOG.md)** brings bolder default colors, built-in drop shadows and optional FIGlet lettering to both views. [Compare fonts](#compare-fonts) or [browse all six colors](#compare-the-six-presets).
 
+## Experimental Go dashboard
+
+The [Go preview](go/README.md) adds a tabbed dashboard for live radio activity, recent contacts, gateway events and system health. It runs as `~/lastqso-go` alongside the Python monitor. The main installer still installs only Python LastQSO.
+
+To try the preview with sample data on Linux with Go 1.26 or newer, run this from the repository root.
+
+```sh
+(cd go && go run . --demo)
+```
+
 ## Classic and interactive modes
 
 Both modes show hotspot telemetry and support six color presets. Press **C** to change colors without restarting the monitor.

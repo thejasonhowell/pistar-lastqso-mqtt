@@ -1,5 +1,9 @@
 # Pi-Star LastQSO MQTT changelog
 
+## Unreleased
+
+- Added the optional [Go dashboard preview](go/README.md) with four tabs, six palettes, local MQTT monitoring and an offline demo. Python 0.6 and its installer are unchanged.
+
 ## 0.6 — 2026-12-26
 
 - Updated the Original palette in classic and interactive modes with bold green, yellow, cyan and white lettering on black. The five alternate palettes are unchanged.

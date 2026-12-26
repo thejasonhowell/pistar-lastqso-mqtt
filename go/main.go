@@ -1,0 +1,259 @@
+package main
+
+import (
+	tea "charm.land/bubbletea/v2"
+	l "charm.land/lipgloss/v2"
+	"context"
+	"flag"
+	"fmt"
+	"github.com/charmbracelet/x/ansi"
+	"os"
+	"strings"
+	"time"
+)
+
+type model struct {
+	w, h, tab, theme, offset, ticks int
+	demo, help                      bool
+	status                          string
+	ch                              chan packet
+	active                          map[string]*contact
+	rows                            []contact
+	links                           map[string]string
+	health                          health
+	trend                           string
+}
+type tick time.Time
+type offline struct{}
+
+func pulse() tea.Cmd { return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tick(t) }) }
+func (m model) wait() tea.Msg {
+	p, ok := <-m.ch
+	if !ok {
+		return offline{}
+	}
+	return p
+}
+func (m model) Init() tea.Cmd {
+	if m.demo {
+		return pulse()
+	}
+	return tea.Batch(pulse(), m.wait)
+}
+func (m *model) simulate() {
+	names := []string{"K9ABC", "W9XYZ", "K0QSO", "N0TEST"}
+	for i := 0; i < 4; i++ {
+		mode := []string{"DMR", "D-Star", "NXDN", "P25"}[i]
+		m.links[gateways[i]] = "Sample gateway event"
+		m.rows = append(m.rows, contact{Callsign: names[i], Mode: mode, Target: []string{"TG 91", "REF030 C", "TG 65000", "TG 10200"}[i], Source: "network", Timestamp: time.Now().Add(-time.Duration(1+i) * time.Minute), Duration: 11.3})
+	}
+	m.active["DMR2"] = &contact{Callsign: "K9ABC", Mode: "DMR", Slot: "2", Target: "TG 91", Source: "RF", Timestamp: time.Now()}
+	m.health = health{"104°F", "0.35  0.21  0.18", "38%", "-45 dBm", "2h15m", "Demo Raspberry Pi", "Demo", "25% used", "1% used", .38}
+}
+func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch v := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.w = v.Width
+		m.h = v.Height
+	case packet:
+		m.feed(v)
+		m.status = "MQTT"
+		return m, m.wait
+	case offline:
+		m.status = "FEED CLOSED"
+		clear(m.active)
+	case tick:
+		m.ticks++
+		if m.demo {
+			r := m.active["DMR2"]
+			level := float64(-72 - m.ticks%8)
+			r.RSSI = &level
+		}
+		for k, r := range m.active {
+			if time.Since(r.Timestamp) > 10*time.Minute {
+				delete(m.active, k)
+			}
+		}
+		if m.ticks%5 == 0 && !m.demo {
+			m.health = sample()
+		}
+		if m.ticks%5 == 0 {
+			var load float64
+			if n, _ := fmt.Sscan(m.health.load, &load); n == 1 {
+				a := []rune(m.trend)
+				a = append(a, []rune("▁▂▃▄▅▆▇█")[max(0, min(7, int(load*2)))])
+				m.trend = string(a[max(0, len(a)-28):])
+			}
+		}
+		return m, pulse()
+	case tea.KeyPressMsg:
+		switch v.String() {
+		case "ctrl+c", "q":
+			return m, tea.Quit
+		case "?":
+			m.help = !m.help
+		case "esc":
+			m.help = false
+		case "c":
+			m.theme = (m.theme + 1) % len(themes)
+		case "tab", "right":
+			m.tab = (m.tab + 1) % 4
+			m.offset = 0
+		case "shift+tab", "left":
+			m.tab = (m.tab + 3) % 4
+			m.offset = 0
+		case "1", "2", "3", "4":
+			m.tab = int(v.String()[0] - '1')
+			m.offset = 0
+		case "down", "j":
+			m.tab = 1
+			m.offset = min(max(0, len(m.rows)-1), m.offset+1)
+		case "up", "k":
+			m.offset = max(0, m.offset-1)
+		case "g", "home":
+			m.offset = 0
+		}
+	}
+	return m, nil
+}
+
+var themes = [][3]string{{"Signal", "51", "46"}, {"Amber", "214", "226"}, {"Ocean", "39", "117"}, {"Violet", "207", "183"}, {"Ice", "153", "231"}, {"Phosphor", "46", "120"}}
+
+func (m model) View() tea.View {
+	w := min(m.w, 116)
+	h := m.h
+	view := func(s string) tea.View { v := tea.NewView(s); v.AltScreen = true; return v }
+	if w < 36 || h < 10 {
+		return view("Resize to 36×10   q quit")
+	}
+	th := themes[m.theme]
+	style := func(c string) l.Style { return l.NewStyle().Foreground(l.Color(c)).Bold(true) }
+	a, b, dim := style(th[1]), style(th[2]), style("245")
+	badge := l.NewStyle().Background(l.Color(th[1])).Foreground(l.Color("16")).Bold(true)
+	lines := []string{}
+	add := func(s string) { lines = append(lines, ansi.Truncate(s, w-1, "…")) }
+	add(badge.Render(" LASTQSO ") + b.Render("  "+m.status) + "   " + dim.Render(time.Now().Format("15:04:05")+"   "+th[0]))
+	tabs := ""
+	for i, name := range []string{"Radio", "Heard", "Links", "System"} {
+		t := fmt.Sprintf(" %d %s ", i+1, name)
+		if w < 45 {
+			t = " " + name + " "
+		}
+		if i == m.tab {
+			tabs += badge.Render(t)
+		} else {
+			tabs += dim.Render(t)
+		}
+	}
+	add(tabs)
+	rule := func() { add(dim.Render(strings.Repeat("─", w-1))) }
+	rule()
+	field := func(k, s string) { add(dim.Render(fmt.Sprintf(" %-12s", k)) + a.Render(s)) }
+	z := m.health
+	if m.help {
+		for _, s := range []string{"KEYBOARD", "Tab / arrows    Change page", "1–4             Jump to page", "J / K           Scroll contacts", "G               Newest contact", "C               Change palette", "? / Esc         Close help", "Q               Exit"} {
+			add(a.Render(s))
+		}
+	} else {
+		switch m.tab {
+		case 0, 1:
+			if m.tab == 0 {
+				var r *contact
+				state := "LAST HEARD"
+				for _, c := range m.active {
+					if r == nil || c.Timestamp.After(r.Timestamp) {
+						r = c
+						state = "ON AIR"
+					}
+				}
+				if r == nil && len(m.rows) > 0 {
+					r = &m.rows[0]
+				}
+				if r == nil {
+					add(a.Render(" Waiting for radio activity"))
+				} else {
+					dur := r.Duration
+					if state == "ON AIR" {
+						dur = time.Since(r.Timestamp).Seconds()
+					}
+					slot := ""
+					if r.Slot != "" {
+						slot = " TS" + r.Slot
+					}
+					add(b.Render(" "+state) + "   " + a.Render(r.Mode+slot) + "   " + strings.ToUpper(r.Source) + fmt.Sprintf("   %.1fs", dur))
+					add(badge.Render(" "+r.Callsign+" ") + "  →  " + b.Render(r.Target))
+					stats := r.Timestamp.Local().Format(" 15:04:05")
+					if r.BER != nil {
+						stats += fmt.Sprintf("   BER %.1f%%", *r.BER)
+					}
+					if r.RSSI != nil {
+						stats += fmt.Sprintf("   RSSI %.0f dBm", *r.RSSI)
+					}
+					add(stats)
+				}
+				if h >= 14 {
+					rule()
+					add(a.Render(" CPU " + z.temp + "   RAM " + z.ram + "   Wi-Fi " + z.wifi))
+					if w >= 58 {
+						add(" Load " + z.load + "   Up " + z.up)
+					}
+					rule()
+				}
+			}
+			add(dim.Render(" TIME      FROM        MODE    TARGET"))
+			for _, r := range m.rows[min(m.offset, len(m.rows)):] {
+				if len(lines) >= h-2 {
+					break
+				}
+				add(" " + r.Timestamp.Local().Format("15:04:05") + "  " + b.Render(fmt.Sprintf("%-11.11s ", r.Callsign)) + fmt.Sprintf("%-7s ", r.Mode) + r.Target)
+			}
+		case 2:
+			add(a.Render(" GATEWAY EVENTS"))
+			add(dim.Render(" Retained events may be stale."))
+			for _, n := range gateways {
+				s := m.links[n]
+				if s == "" {
+					s = "No event"
+				}
+				field(strings.ToUpper(n), s)
+			}
+		case 3:
+			field("Board", z.board)
+			field("Alpine", z.os)
+			field("Uptime", z.up)
+			field("CPU", z.temp)
+			field("Load", z.load)
+			field("1m trend", m.trend)
+			n := int(z.mem * 16)
+			field("Memory", z.ram+" "+strings.Repeat("█", n)+strings.Repeat("░", 16-n))
+			field("Root", z.root)
+			field("Data", z.data)
+			field("Wi-Fi", z.wifi)
+		}
+	}
+	lines = lines[:min(len(lines), h-1)]
+	for len(lines) < h-1 {
+		lines = append(lines, "")
+	}
+	add(a.Render(" Q quit  Tab next  C color  ? help"))
+	return view(strings.Join(lines, "\n"))
+}
+func main() {
+	demo := flag.Bool("demo", false, "sample data only")
+	flag.Parse()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m := model{demo: *demo, active: map[string]*contact{}, links: map[string]string{}, ch: make(chan packet, 128)}
+	if *demo {
+		m.status = "DEMO"
+		m.simulate()
+	} else {
+		m.status = "WAITING"
+		m.health = sample()
+		m.rows = history()
+		go subscribe(ctx, m.ch)
+	}
+	if _, e := tea.NewProgram(m).Run(); e != nil {
+		fmt.Fprintln(os.Stderr, e)
+	}
+}
